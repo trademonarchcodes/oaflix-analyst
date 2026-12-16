@@ -173,7 +173,7 @@ private fun AnalystApp() {
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
                         onOpenResults = { screen = Screen.RESULTS },
                         selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
-                        isModelInstalled = selectedModelId in installedModelIds,
+                        isModelInstalled = selectedModelId?.let { it in installedModelIds } == true,
                         isRunning = analysisJob?.isActive == true,
                         progress = analysisProgress,
                         stage = analysisStage,
