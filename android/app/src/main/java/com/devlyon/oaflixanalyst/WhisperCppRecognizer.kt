@@ -60,7 +60,6 @@ class WhisperCppRecognizer : OfflineSpeechRecognizer {
 
                 val totalSamples = reader.sampleCount
                 require(totalSamples > 0L) { "The WAV file contains no audio samples." }
-                val chunkStartSamples = 0L
                 var processedSamples = 0L
                 val chunkSize = SAMPLE_RATE * CHUNK_SECONDS
                 val threadCount = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
@@ -131,6 +130,7 @@ class WhisperCppRecognizer : OfflineSpeechRecognizer {
 /** Reader for the PCM WAV format emitted by the Analyst audio preparation stage. */
 private class Pcm16MonoWavReader(file: File) : Closeable {
     private val input = RandomAccessFile(file, "r")
+    private var dataEndOffset: Long = 0L
     val sampleRate: Int
     val channels: Int
     val sampleCount: Long
@@ -165,6 +165,7 @@ private class Pcm16MonoWavReader(file: File) : Closeable {
                 }
                 "data" -> {
                     dataBytes = chunkSize
+                    dataEndOffset = input.filePointer + dataBytes
                     foundData = true
                     break
                 }
@@ -183,8 +184,8 @@ private class Pcm16MonoWavReader(file: File) : Closeable {
     }
 
     fun readFloatSamples(maxSamples: Int): FloatArray {
-        if (input.filePointer >= input.length()) return FloatArray(0)
-        val remaining = (input.length() - input.filePointer) / 2L
+        if (input.filePointer >= dataEndOffset) return FloatArray(0)
+        val remaining = (dataEndOffset - input.filePointer) / 2L
         val count = minOf(maxSamples.toLong(), remaining).toInt()
         if (count <= 0) return FloatArray(0)
         val samples = FloatArray(count)
