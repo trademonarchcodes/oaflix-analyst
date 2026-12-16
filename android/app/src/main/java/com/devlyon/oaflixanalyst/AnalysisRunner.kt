@@ -9,22 +9,30 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
+data class VideoAnalysisResult(
+    val transcription: TranscriptionResult,
+    val scenes: SceneAnalysisResult,
+    val shortsCandidates: List<ShortsCandidate>
+)
+
 /**
- * Runs one private, on-device speech-analysis job at a time.
- * Source media is accessed read-only; all derived audio is removed in finally.
+ * Runs the local audio and visual-structure stages as one private job.
+ * The selected source URI is opened read-only; all derived audio is cleaned in finally.
  */
 class AnalysisRunner(context: Context) {
     private val appContext = context.applicationContext
     private val workspace = AnalysisWorkspace(appContext)
     private val models = WhisperModelManager(appContext)
     private val recognizer = WhisperCppRecognizer()
+    private val sceneAnalyzer = SceneChangeAnalyzer(appContext)
 
-    suspend fun transcribe(
+    suspend fun analyse(
         source: Uri,
+        durationMs: Long,
         modelId: String,
         onStage: (String) -> Unit = {},
         onProgress: (Float) -> Unit = {}
-    ): TranscriptionResult = withContext(Dispatchers.IO) {
+    ): VideoAnalysisResult = withContext(Dispatchers.IO) {
         val model = models.modelFile(modelId)
             ?: throw IllegalStateException("Download a Whisper model before starting analysis.")
         val job = workspace.beginJob(source)
@@ -32,13 +40,21 @@ class AnalysisRunner(context: Context) {
             coroutineContext.ensureActive()
             onStage("Preparing audio")
             val wav = AudioToWavConverter.convert(appContext, source, job) { progress ->
-                onProgress(progress.coerceIn(0f, 1f) * 0.35f)
+                onProgress(progress.coerceIn(0f, 1f) * 0.25f)
             }
             coroutineContext.ensureActive()
             onStage("Recognising speech offline")
-            recognizer.transcribe(wav, model, null) { progress ->
-                onProgress(0.35f + progress.coerceIn(0f, 1f) * 0.65f)
+            val transcript = recognizer.transcribe(wav, model, null) { progress ->
+                onProgress(0.25f + progress.coerceIn(0f, 1f) * 0.45f)
             }
+            coroutineContext.ensureActive()
+            onStage("Detecting visual scene changes")
+            val scenes = sceneAnalyzer.analyse(source, durationMs) { progress ->
+                onProgress(0.70f + progress.coerceIn(0f, 1f) * 0.30f)
+            }
+            val shorts = ShortsCandidateSuggester.suggest(transcript.segments)
+            onProgress(1f)
+            VideoAnalysisResult(transcript, scenes, shorts)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } finally {
