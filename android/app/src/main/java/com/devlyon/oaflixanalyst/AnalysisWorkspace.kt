@@ -152,7 +152,12 @@ class AnalysisWorkspace(context: Context) {
     }
 
     private fun deleteTreeWithoutFollowingLinks(file: File): Boolean {
-        if (file.isDirectory && !File(file.path).canonicalPath.let { it != file.absolutePath && !it.startsWith(cacheRoot.path) }) {
+        val canonical = file.canonicalFile
+        // A symlink is unlinked, never traversed.
+        if (canonical.path != file.absoluteFile.path) return file.delete()
+        val rootPrefix = cacheRoot.path + File.separator
+        if (canonical != cacheRoot && !canonical.path.startsWith(rootPrefix)) return false
+        if (file.isDirectory) {
             file.listFiles()?.forEach { child -> deleteTreeWithoutFollowingLinks(child) }
         }
         return file.delete()
