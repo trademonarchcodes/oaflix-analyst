@@ -189,8 +189,7 @@ object AudioToWavConverter {
                     hasPrevious = true
                     writeIfDue(mono, currentIndex)
                 } else {
-                    val firstOutputPosition = nextOutputFrame.toDouble() * inputRate / TARGET_RATE
-                    while (firstOutputPosition <= currentIndex.toDouble()) {
+                    while (nextOutputFrame.toDouble() * inputRate / TARGET_RATE <= currentIndex.toDouble()) {
                         val position = nextOutputFrame.toDouble() * inputRate / TARGET_RATE
                         val fraction = (position - (currentIndex - 1).toDouble()).coerceIn(0.0, 1.0)
                         val interpolated = previousSample + (mono - previousSample) * fraction.toFloat()
