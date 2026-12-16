@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -50,7 +51,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { HOME, ANALYSIS, RESULTS }
+private enum class Screen { HOME, ANALYSIS, RESULTS, MODELS }
 
 @Composable
 private fun AnalystApp() {
@@ -62,6 +63,18 @@ private fun AnalystApp() {
     var inspectionError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val modelManager = remember(context) { WhisperModelManager(context) }
+    var installedModelIds by remember { mutableStateOf(emptySet<String>()) }
+    var activeDownloadId by remember { mutableStateOf<String?>(null) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var modelError by remember { mutableStateOf<String?>(null) }
+    var modelMessage by remember { mutableStateOf<String?>(null) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(modelManager) {
+        installedModelIds = runCatching { modelManager.installedModels().map { it.spec.id }.toSet() }
+            .getOrDefault(emptySet())
+    }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -116,7 +129,8 @@ private fun AnalystApp() {
                         selectedName = if (selectedVideo == null) null else selectedName,
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
                         onOpenAnalysis = { screen = Screen.ANALYSIS },
-                        onOpenResults = { screen = Screen.RESULTS }
+                        onOpenResults = { screen = Screen.RESULTS },
+                        onOpenModels = { screen = Screen.MODELS }
                     )
                     Screen.ANALYSIS -> AnalysisScreen(
                         selectedName = selectedName,
@@ -132,6 +146,49 @@ private fun AnalystApp() {
                         hasVideo = selectedVideo != null,
                         selectedName = selectedName,
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) }
+                    )
+                    Screen.MODELS -> ModelLibraryScreen(
+                        models = modelManager.availableModels,
+                        installedIds = installedModelIds,
+                        activeDownloadId = activeDownloadId,
+                        progress = downloadProgress,
+                        error = modelError,
+                        message = modelMessage,
+                        onBack = { screen = Screen.HOME },
+                        onDownload = { modelId ->
+                            if (downloadJob?.isActive != true) {
+                                modelError = null
+                                modelMessage = null
+                                activeDownloadId = modelId
+                                downloadProgress = 0f
+                                downloadJob = scope.launch {
+                                    try {
+                                        val installed = modelManager.download(modelId) { update ->
+                                            scope.launch { downloadProgress = update.fraction }
+                                        }
+                                        installedModelIds = modelManager.installedModels().map { it.spec.id }.toSet()
+                                        modelMessage = installed.spec.displayName + " is ready for offline use."
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        modelMessage = "Download paused. Tap Download to resume."
+                                        throw cancelled
+                                    } catch (failure: Exception) {
+                                        modelError = failure.message ?: "The model could not be downloaded."
+                                    } finally {
+                                        activeDownloadId = null
+                                        downloadJob = null
+                                    }
+                                }
+                            }
+                        },
+                        onCancel = { downloadJob?.cancel() },
+                        onDelete = { modelId ->
+                            if (modelManager.deleteModel(modelId)) {
+                                installedModelIds = modelManager.installedModels().map { it.spec.id }.toSet()
+                                modelMessage = "Model removed from this device."
+                            } else {
+                                modelError = "The model could not be removed."
+                            }
+                        }
                     )
                 }
             }
@@ -156,7 +213,8 @@ private fun HomeScreen(
     selectedName: String?,
     onChooseVideo: () -> Unit,
     onOpenAnalysis: () -> Unit,
-    onOpenResults: () -> Unit
+    onOpenResults: () -> Unit,
+    onOpenModels: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -249,12 +307,16 @@ private fun HomeScreen(
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp))
+                    .clickable(onClick = onOpenModels).padding(15.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text("MODEL LIBRARY", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp)
-                    Text("On-device models will be managed here.", color = Muted, fontSize = 11.sp)
+                    Text("Download and manage offline speech models.", color = Muted, fontSize = 11.sp)
                 }
-                StatusPill("SETUP NEXT", "◌")
+                StatusPill("OPEN", "↓")
             }
         }
     }
@@ -418,6 +480,93 @@ private fun ResultsScreen(
             ) {
                 Text("＋   SELECT VIDEO", color = BlueBright, fontWeight = FontWeight.Bold)
             }
+        }
+    }
+}
+
+@Composable
+private fun ModelLibraryScreen(
+    models: List<WhisperModelManager.ModelSpec>,
+    installedIds: Set<String>,
+    activeDownloadId: String?,
+    progress: Float,
+    error: String?,
+    message: String?,
+    onBack: () -> Unit,
+    onDownload: (String) -> Unit,
+    onCancel: () -> Unit,
+    onDelete: (String) -> Unit
+) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text("‹  BACK", color = BlueBright, fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.weight(1f))
+                StatusPill("ON-DEVICE", "●")
+            }
+            ScreenHeading("MODEL LIBRARY", "Your AI. On your device.", "Choose and download a model once. Speech recognition then runs offline.")
+        }
+        item {
+            InfoCard("PRIVATE MODEL STORAGE", "Models are stored in this app's private storage, separate from temporary video files. Deleting an analysis never deletes your downloaded models.")
+        }
+        if (message != null) { item { Text(message, color = BlueBright, fontSize = 12.sp) } }
+        if (error != null) { item { Text(error, color = Color(0xFFFF9B9B), fontSize = 12.sp, lineHeight = 17.sp) } }
+        items(models.size) { index ->
+            val model = models[index]
+            val installed = model.id in installedIds
+            val downloading = activeDownloadId == model.id
+            Column(
+                Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(17.dp))
+                    .border(1.dp, if (installed) Blue else Line, RoundedCornerShape(17.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(model.displayName, color = White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(model.description, color = Muted, fontSize = 11.sp)
+                    }
+                    StatusPill(if (installed) "INSTALLED" else if (downloading) "DOWNLOADING" else "AVAILABLE", if (installed) "✓" else "◌")
+                }
+                Text(
+                    if (model.id.contains("tiny")) "Best starting point for lower-storage devices." else "A larger multilingual model; needs more storage and memory.",
+                    color = Muted, fontSize = 11.sp, lineHeight = 16.sp
+                )
+                if (downloading) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = Blue,
+                        trackColor = Color(0xFF1D2B3E)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text((progress * 100).toInt().toString() + "% downloaded", color = BlueBright, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = onCancel) { Text("PAUSE", color = Color(0xFFFFC66D), fontWeight = FontWeight.Bold) }
+                    }
+                } else if (installed) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ready for offline speech recognition", color = BlueBright, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { onDelete(model.id) }) { Text("REMOVE", color = Color(0xFFFF9B9B), fontWeight = FontWeight.Bold) }
+                    }
+                } else {
+                    Button(
+                        onClick = { onDownload(model.id) },
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Blue),
+                        enabled = activeDownloadId == null
+                    ) {
+                        Text("DOWNLOAD MODEL", color = Color.White, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.7.sp)
+                    }
+                }
+            }
+        }
+        item {
+            Text("Downloads use your internet connection only when you tap Download. There is no paid API, no video upload, and no automatic cloud fallback.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
         }
     }
 }
