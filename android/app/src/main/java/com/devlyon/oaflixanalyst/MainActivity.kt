@@ -30,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 private val Night = Color(0xFF070B14)
 private val Panel = Color(0xFF101827)
@@ -70,10 +71,38 @@ private fun AnalystApp() {
     var modelError by remember { mutableStateOf<String?>(null) }
     var modelMessage by remember { mutableStateOf<String?>(null) }
     var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var selectedModelId by remember { mutableStateOf<String?>(null) }
+    var transcription by remember { mutableStateOf<TranscriptionResult?>(null) }
+    var analysisJob by remember { mutableStateOf<Job?>(null) }
+    var analysisProgress by remember { mutableFloatStateOf(0f) }
+    var analysisStage by remember { mutableStateOf("Ready") }
+    var analysisError by remember { mutableStateOf<String?>(null) }
+    val analysisRunner = remember(context) { AnalysisRunner(context) }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
+        val result = transcription
+        if (uri != null && result != null) scope.launch {
+            runCatching { withContext(Dispatchers.IO) {
+                context.contentResolver.openOutputStream(uri, "w")?.use { SubtitleFormatter.writeSrt(result.segments, it) }
+                    ?: throw IOException("The subtitle file could not be created.")
+            } }.onSuccess { modelMessage = "SRT subtitles exported successfully." }
+                .onFailure { modelError = it.message ?: "Subtitle export failed." }
+        }
+    }
+    val vttExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/vtt")) { uri ->
+        val result = transcription
+        if (uri != null && result != null) scope.launch {
+            runCatching { withContext(Dispatchers.IO) {
+                context.contentResolver.openOutputStream(uri, "w")?.use { SubtitleFormatter.writeWebVtt(result.segments, it) }
+                    ?: throw IOException("The subtitle file could not be created.")
+            } }.onSuccess { modelMessage = "WebVTT subtitles exported successfully." }
+                .onFailure { modelError = it.message ?: "Subtitle export failed." }
+        }
+    }
 
     LaunchedEffect(modelManager) {
         installedModelIds = runCatching { modelManager.installedModels().map { it.spec.id }.toSet() }
             .getOrDefault(emptySet())
+        if (selectedModelId !in installedModelIds) selectedModelId = installedModelIds.firstOrNull()
     }
 
     val videoPicker = rememberLauncherForActivityResult(
@@ -88,6 +117,10 @@ private fun AnalystApp() {
             selectedName = uri.lastPathSegment?.substringAfterLast('/')?.take(48) ?: "Selected video"
             inspection = null
             inspectionError = null
+            transcription = null
+            analysisProgress = 0f
+            analysisStage = "Ready"
+            analysisError = null
             screen = Screen.ANALYSIS
             scope.launch {
                 val inspected = withContext(Dispatchers.IO) {
@@ -138,14 +171,53 @@ private fun AnalystApp() {
                         inspection = inspection,
                         inspectionError = inspectionError,
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
-                        onOpenResults = { screen = Screen.RESULTS }
+                        onOpenResults = { screen = Screen.RESULTS },
+                        selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
+                        isModelInstalled = selectedModelId in installedModelIds,
+                        isRunning = analysisJob?.isActive == true,
+                        progress = analysisProgress,
+                        stage = analysisStage,
+                        error = analysisError,
+                        hasTranscript = transcription != null,
+                        onStartAnalysis = {
+                            val source = selectedVideo
+                            val modelId = selectedModelId
+                            if (source != null && modelId != null && analysisJob?.isActive != true) {
+                                analysisError = null
+                                analysisProgress = 0f
+                                analysisStage = "Starting"
+                                analysisJob = scope.launch {
+                                    try {
+                                        transcription = analysisRunner.transcribe(
+                                            source, modelId,
+                                            onStage = { analysisStage = it },
+                                            onProgress = { analysisProgress = it }
+                                        )
+                                        analysisProgress = 1f
+                                        analysisStage = "Speech analysis complete"
+                                        screen = Screen.RESULTS
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        analysisStage = "Cancelled"
+                                        throw cancelled
+                                    } catch (failure: Exception) {
+                                        analysisError = failure.message ?: "Analysis failed. Your original video remains safe."
+                                        analysisStage = "Could not complete"
+                                    } finally { analysisJob = null }
+                                }
+                            }
+                        },
+                        onCancelAnalysis = { analysisJob?.cancel() },
+                        onOpenModels = { screen = Screen.MODELS }
                     )
                     Screen.RESULTS -> ResultsScreen(
                         tab = resultTab,
                         onTab = { resultTab = it },
                         hasVideo = selectedVideo != null,
                         selectedName = selectedName,
-                        onChooseVideo = { videoPicker.launch(arrayOf("video/*")) }
+                        transcription = transcription,
+                        onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
+                        onExportSrt = { exportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".srt") },
+                        onExportVtt = { vttExportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".vtt") }
                     )
                     Screen.MODELS -> ModelLibraryScreen(
                         models = modelManager.availableModels,
@@ -154,6 +226,8 @@ private fun AnalystApp() {
                         progress = downloadProgress,
                         error = modelError,
                         message = modelMessage,
+                        selectedModelId = selectedModelId,
+                        onSelectModel = { selectedModelId = it; modelMessage = "Selected model for the next analysis." },
                         onBack = { screen = Screen.HOME },
                         onDownload = { modelId ->
                             if (downloadJob?.isActive != true) {
@@ -167,6 +241,7 @@ private fun AnalystApp() {
                                             scope.launch { downloadProgress = update.fraction }
                                         }
                                         installedModelIds = modelManager.installedModels().map { it.spec.id }.toSet()
+                                        if (selectedModelId == null || selectedModelId !in installedModelIds) selectedModelId = installed.spec.id
                                         modelMessage = installed.spec.displayName + " is ready for offline use."
                                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                         modelMessage = "Download paused. Tap Download to resume."
@@ -183,6 +258,7 @@ private fun AnalystApp() {
                         onCancel = { downloadJob?.cancel() },
                         onDelete = { modelId ->
                             if (modelManager.deleteModel(modelId)) {
+                                if (selectedModelId == modelId) selectedModelId = null
                                 installedModelIds = modelManager.installedModels().map { it.spec.id }.toSet()
                                 modelMessage = "Model removed from this device."
                             } else {
@@ -329,7 +405,17 @@ private fun AnalysisScreen(
     inspection: VideoInspection?,
     inspectionError: String?,
     onChooseVideo: () -> Unit,
-    onOpenResults: () -> Unit
+    onOpenResults: () -> Unit,
+    selectedModelName: String?,
+    isModelInstalled: Boolean,
+    isRunning: Boolean,
+    progress: Float,
+    stage: String,
+    error: String?,
+    hasTranscript: Boolean,
+    onStartAnalysis: () -> Unit,
+    onCancelAnalysis: () -> Unit,
+    onOpenModels: () -> Unit
 ) {
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -377,11 +463,11 @@ private fun AnalysisScreen(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("ANALYSIS PROGRESS", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
-                Text("0%", color = BlueBright, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                Text("${(progress * 100).toInt()}%", color = BlueBright, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
             }
             Spacer(Modifier.height(10.dp))
             LinearProgressIndicator(
-                progress = { 0f },
+                progress = { progress.coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().height(7.dp),
                 color = Blue,
                 trackColor = Color(0xFF1D2B3E)
@@ -390,25 +476,35 @@ private fun AnalysisScreen(
         item {
             Text("PROCESSING STAGES", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp)
             Spacer(Modifier.height(8.dp))
-            StageRow("01", "Video inspection", "Resolution, duration and orientation", "WAITING")
-            StageRow("02", "Audio & subtitles", "Speech recognition and timestamps", "WAITING")
+            StageRow("01", "Video inspection", "Resolution, duration and orientation", if (inspection != null) "DONE" else "WAITING")
+            StageRow("02", "Audio & subtitles", "Speech recognition and timestamps", if (hasTranscript) "DONE" else if (isRunning) "RUNNING" else "WAITING")
             StageRow("03", "Scene intelligence", "Visual events and content signals", "WAITING")
             StageRow("04", "Story & Shorts insights", "Descriptions and highlight suggestions", "WAITING")
         }
         item {
-            InfoCard("YOUR ORIGINAL VIDEO IS SAFE", "Only temporary working files are cleared after each analysis. Your original Studio upload is never deleted.")
+            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(15.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("OFFLINE MODEL", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+                Text(selectedModelName ?: "No model selected", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(if (isModelInstalled) "Ready on this device. Analysis runs locally." else "Download a model before starting speech analysis.", color = Muted, fontSize = 11.sp)
+                OutlinedButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) { Text("OPEN MODEL LIBRARY", color = BlueBright) }
+            }
+        }
+        if (isRunning || stage != "Ready") item { Text(stage, color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+        if (error != null) item { Text(error, color = Color(0xFFFF9B9B), fontSize = 12.sp) }
+        item {
+            InfoCard("YOUR ORIGINAL VIDEO IS SAFE", "Audio is processed locally. Temporary working files are cleared when analysis ends; your original video and downloaded model remain untouched.")
         }
         item {
             Button(
-                onClick = if (hasVideo) onOpenResults else onChooseVideo,
+                onClick = when { isRunning -> onCancelAnalysis; hasTranscript -> onOpenResults; hasVideo && isModelInstalled -> onStartAnalysis; else -> onChooseVideo },
                 modifier = Modifier.fillMaxWidth().height(54.dp),
                 shape = RoundedCornerShape(15.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Blue)
             ) {
-                Text(if (hasVideo) "CONTINUE TO RESULTS PREVIEW" else "SELECT A VIDEO", fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
+                Text(when { isRunning -> "CANCEL ANALYSIS"; hasTranscript -> "VIEW SUBTITLE RESULTS"; hasVideo && isModelInstalled -> "START OFFLINE ANALYSIS"; hasVideo -> "DOWNLOAD A MODEL FIRST"; else -> "SELECT A VIDEO" }, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
             }
             Text(
-                "Analysis engine integration is the next implementation phase. No simulated AI results are shown.",
+                when { isRunning -> "Cancel safely; temporary files will be cleaned."; hasTranscript -> "Speech recognition is complete. Export subtitles from Results."; hasVideo && isModelInstalled -> "The selected model will process this video on this device."; else -> "No simulated AI results are shown." },
                 color = Muted, fontSize = 11.sp, lineHeight = 16.sp
             )
         }
@@ -421,7 +517,10 @@ private fun ResultsScreen(
     onTab: (String) -> Unit,
     hasVideo: Boolean,
     selectedName: String,
-    onChooseVideo: () -> Unit
+    transcription: TranscriptionResult?,
+    onChooseVideo: () -> Unit,
+    onExportSrt: () -> Unit,
+    onExportVtt: () -> Unit
 ) {
     val tabs = listOf("Overview", "Subtitles", "Shorts", "Edit")
     LazyColumn(
@@ -463,7 +562,22 @@ private fun ResultsScreen(
                     ResultCard("AGE SUITABILITY", "A suggested rating will be provided for creator review.")
                     ResultCard("GENRES & KEYWORDS", "Suggested genres and searchable keywords will appear here.")
                 }
-                "Subtitles" -> ResultCard("SUBTITLE TRACK", "Timestamped subtitles and SRT/VTT export controls will appear after speech analysis.")
+                "Subtitles" -> if (transcription == null) {
+                    ResultCard("SUBTITLE TRACK", "Run offline speech analysis to generate timestamped subtitles.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ResultCard("SUBTITLE TRACK", "${transcription.segments.size} caption segments • ${transcription.modelId} • ${transcription.detectedLanguage ?: "Language auto-detected"}")
+                        transcription.segments.take(80).forEach { segment ->
+                            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(12.dp)) {
+                                Text("${formatSubtitleTime(segment.startMs)} – ${formatSubtitleTime(segment.endMs)}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(segment.text, color = White, fontSize = 12.sp)
+                            }
+                        }
+                        if (transcription.segments.size > 80) Text("Showing first 80 captions. All captions are included in exports.", color = Muted, fontSize = 10.sp)
+                        Button(onClick = onExportSrt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT SRT") }
+                        OutlinedButton(onClick = onExportVtt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT WEBVTT", color = BlueBright) }
+                    }
+                }
                 "Shorts" -> ResultCard("SHORTS SUGGESTIONS", "Potential highlight intervals will appear here. Studio will handle cutting, preview and export.")
                 else -> ResultCard("REVIEW & EDIT", "Creators will be able to edit generated metadata and choose exactly what to send to Studio.")
             }
@@ -488,6 +602,8 @@ private fun ResultsScreen(
 private fun ModelLibraryScreen(
     models: List<WhisperModelManager.ModelSpec>,
     installedIds: Set<String>,
+    selectedModelId: String?,
+    onSelectModel: (String) -> Unit,
     activeDownloadId: String?,
     progress: Float,
     error: String?,
@@ -536,6 +652,12 @@ private fun ModelLibraryScreen(
                     if (model.id.contains("tiny")) "Best starting point for lower-storage devices." else "A larger multilingual model; needs more storage and memory.",
                     color = Muted, fontSize = 11.sp, lineHeight = 16.sp
                 )
+                if (installed) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (selectedModelId == model.id) "Selected for analysis" else "Use this model for analysis", color = if (selectedModelId == model.id) BlueBright else Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        if (selectedModelId != model.id) TextButton(onClick = { onSelectModel(model.id) }) { Text("SELECT", color = BlueBright, fontWeight = FontWeight.Bold) }
+                    }
+                }
                 if (downloading) {
                     LinearProgressIndicator(
                         progress = { progress },
@@ -569,6 +691,11 @@ private fun ModelLibraryScreen(
             Text("Downloads use your internet connection only when you tap Download. There is no paid API, no video upload, and no automatic cloud fallback.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
         }
     }
+}
+
+private fun formatSubtitleTime(ms: Long): String {
+    val totalSeconds = ms / 1000
+    return "%02d:%02d:%02d".format(totalSeconds / 3600, (totalSeconds % 3600) / 60, totalSeconds % 60)
 }
 
 @Composable
