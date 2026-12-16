@@ -1,0 +1,470 @@
+package com.devlyon.oaflixanalyst
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+private val Night = Color(0xFF070B14)
+private val Panel = Color(0xFF101827)
+private val PanelSoft = Color(0xFF131F31)
+private val Blue = Color(0xFF258CFF)
+private val BlueBright = Color(0xFF55B4FF)
+private val White = Color(0xFFF4F7FC)
+private val Muted = Color(0xFF91A0B5)
+private val Line = Color(0xFF23334A)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.rgb(7, 11, 20)
+        window.navigationBarColor = android.graphics.Color.rgb(7, 11, 20)
+        setContent { AnalystApp() }
+    }
+}
+
+private enum class Screen { HOME, ANALYSIS, RESULTS }
+
+@Composable
+private fun AnalystApp() {
+    var screen by remember { mutableStateOf(Screen.HOME) }
+    var selectedVideo by remember { mutableStateOf<Uri?>(null) }
+    var selectedName by remember { mutableStateOf("No video selected") }
+    var resultTab by remember { mutableStateOf("Overview") }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            selectedVideo = uri
+            selectedName = uri.lastPathSegment?.substringAfterLast('/')?.take(48) ?: "Selected video"
+            screen = Screen.ANALYSIS
+        }
+    }
+
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Blue,
+            secondary = BlueBright,
+            background = Night,
+            surface = Panel,
+            onBackground = White,
+            onSurface = White
+        )
+    ) {
+        Scaffold(
+            containerColor = Night,
+            bottomBar = {
+                NavigationBar(
+                    containerColor = Color(0xFF0A111D),
+                    contentColor = White,
+                    tonalElevation = 0.dp
+                ) {
+                    NavItem("⌂", "Home", screen == Screen.HOME) { screen = Screen.HOME }
+                    NavItem("◉", "Analysis", screen == Screen.ANALYSIS) { screen = Screen.ANALYSIS }
+                    NavItem("▤", "Results", screen == Screen.RESULTS) { screen = Screen.RESULTS }
+                }
+            }
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                when (screen) {
+                    Screen.HOME -> HomeScreen(
+                        selectedName = if (selectedVideo == null) null else selectedName,
+                        onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
+                        onOpenAnalysis = { screen = Screen.ANALYSIS },
+                        onOpenResults = { screen = Screen.RESULTS }
+                    )
+                    Screen.ANALYSIS -> AnalysisScreen(
+                        selectedName = selectedName,
+                        hasVideo = selectedVideo != null,
+                        onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
+                        onOpenResults = { screen = Screen.RESULTS }
+                    )
+                    Screen.RESULTS -> ResultsScreen(
+                        tab = resultTab,
+                        onTab = { resultTab = it },
+                        hasVideo = selectedVideo != null,
+                        selectedName = selectedName,
+                        onChooseVideo = { videoPicker.launch(arrayOf("video/*")) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavItem(icon: String, label: String, selected: Boolean, onClick: () -> Unit) {
+    NavigationBarItem(
+        selected = selected,
+        onClick = onClick,
+        icon = { Text(icon, fontSize = 21.sp, color = if (selected) BlueBright else Muted) },
+        label = { Text(label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
+        colors = NavigationBarItemDefaults.colors(
+            selectedIconColor = BlueBright,
+            selectedTextColor = BlueBright,
+            unselectedIconColor = Muted,
+            unselectedTextColor = Muted,
+            indicatorColor = Color(0xFF142A45)
+        )
+    )
+}
+
+@Composable
+private fun HomeScreen(
+    selectedName: String?,
+    onChooseVideo: () -> Unit,
+    onOpenAnalysis: () -> Unit,
+    onOpenResults: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 26.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("OAFLIX", color = White, fontSize = 14.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+                    Text("ANALYST", color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
+                }
+                StatusPill("ON-DEVICE", "●")
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Your creative", color = White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 34.sp)
+                Text("intelligence studio.", color = BlueBright, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 34.sp)
+                Text("Prepare every story before it reaches your audience.", color = Muted, fontSize = 14.sp)
+            }
+        }
+        item {
+            Box(
+                Modifier.fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(listOf(Color(0xFF123E70), Color(0xFF10233E), Color(0xFF101827))),
+                        RoundedCornerShape(24.dp)
+                    )
+                    .padding(1.dp)
+            ) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .background(Panel, RoundedCornerShape(23.dp))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("✦", color = BlueBright, fontSize = 22.sp)
+                        Spacer(Modifier.width(9.dp))
+                        Text("VIDEO INTELLIGENCE", color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                    }
+                    Text("Turn your video into a production-ready package.", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold, lineHeight = 27.sp)
+                    Text("Subtitles • Story insights • Content guidance • Shorts moments", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+                    Button(
+                        onClick = onChooseVideo,
+                        modifier = Modifier.fillMaxWidth().height(54.dp),
+                        shape = RoundedCornerShape(15.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Blue)
+                    ) {
+                        Text("＋   ANALYSE A VIDEO", color = Color.White, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+                    }
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FeatureCard("字幕", "SUBTITLES", "Timestamped captions", Modifier.weight(1f))
+                FeatureCard("◈", "SCENE INSIGHTS", "Understand key moments", Modifier.weight(1f))
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FeatureCard("◉", "CONTENT CHECK", "Review warning signals", Modifier.weight(1f))
+                FeatureCard("▶", "SHORTS FINDER", "Discover standout clips", Modifier.weight(1f))
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("RECENT ANALYSES", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = onOpenResults) { Text("VIEW ALL", color = BlueBright, fontSize = 11.sp) }
+            }
+            if (selectedName == null) {
+                EmptyCard("No analyses yet", "Your completed video projects will appear here.")
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).clickable(onClick = onOpenAnalysis).padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(44.dp).background(Color(0xFF172B43), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                        Text("▶", color = BlueBright, fontSize = 18.sp)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(selectedName, color = White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Selected • Ready for analysis", color = Muted, fontSize = 11.sp)
+                    }
+                    Text("›", color = BlueBright, fontSize = 26.sp)
+                }
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("MODEL LIBRARY", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp)
+                    Text("On-device models will be managed here.", color = Muted, fontSize = 11.sp)
+                }
+                StatusPill("SETUP NEXT", "◌")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalysisScreen(
+    selectedName: String,
+    hasVideo: Boolean,
+    onChooseVideo: () -> Unit,
+    onOpenResults: () -> Unit
+) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(17.dp)
+    ) {
+        item {
+            ScreenHeading("ANALYSIS WORKSPACE", "Every frame. Every detail.", "Your video is processed privately on this device.")
+        }
+        item {
+            Box(
+                Modifier.fillMaxWidth().height(205.dp)
+                    .background(
+                        Brush.linearGradient(listOf(Color(0xFF102A48), Color(0xFF080E18), Color(0xFF101B2B))),
+                        RoundedCornerShape(22.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("▶", color = BlueBright, fontSize = 42.sp)
+                    Text(if (hasVideo) selectedName else "YOUR VIDEO PREVIEW", color = White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (hasVideo) "Video selected • Not yet processed" else "Select a video to begin", color = Muted, fontSize = 12.sp)
+                }
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("ANALYSIS PROGRESS", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+                Text("0%", color = BlueBright, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+            }
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(
+                progress = { 0f },
+                modifier = Modifier.fillMaxWidth().height(7.dp),
+                color = Blue,
+                trackColor = Color(0xFF1D2B3E)
+            )
+        }
+        item {
+            Text("PROCESSING STAGES", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp)
+            Spacer(Modifier.height(8.dp))
+            StageRow("01", "Video inspection", "Resolution, duration and orientation", "WAITING")
+            StageRow("02", "Audio & subtitles", "Speech recognition and timestamps", "WAITING")
+            StageRow("03", "Scene intelligence", "Visual events and content signals", "WAITING")
+            StageRow("04", "Story & Shorts insights", "Descriptions and highlight suggestions", "WAITING")
+        }
+        item {
+            InfoCard("YOUR ORIGINAL VIDEO IS SAFE", "Only temporary working files are cleared after each analysis. Your original Studio upload is never deleted.")
+        }
+        item {
+            Button(
+                onClick = if (hasVideo) onOpenResults else onChooseVideo,
+                modifier = Modifier.fillMaxWidth().height(54.dp),
+                shape = RoundedCornerShape(15.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Blue)
+            ) {
+                Text(if (hasVideo) "CONTINUE TO RESULTS PREVIEW" else "SELECT A VIDEO", fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
+            }
+            Text(
+                "Analysis engine integration is the next implementation phase. No simulated AI results are shown.",
+                color = Muted, fontSize = 11.sp, lineHeight = 16.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun ResultsScreen(
+    tab: String,
+    onTab: (String) -> Unit,
+    hasVideo: Boolean,
+    selectedName: String,
+    onChooseVideo: () -> Unit
+) {
+    val tabs = listOf("Overview", "Subtitles", "Shorts", "Edit")
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            ScreenHeading("ANALYSIS RESULTS", "Your story, understood.", "Review every suggestion before sending anything to Studio.")
+        }
+        item {
+            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp)) {
+                Text("CURRENT PROJECT", color = BlueBright, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.4.sp)
+                Spacer(Modifier.height(7.dp))
+                Text(if (hasVideo) selectedName else "No video analysed yet", color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(if (hasVideo) "Waiting for the local analysis engine" else "Choose a video to prepare your first results package.", color = Muted, fontSize = 12.sp)
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                tabs.forEach { item ->
+                    val active = item == tab
+                    Box(
+                        Modifier.weight(1f).background(if (active) Color(0xFF153A62) else Panel, RoundedCornerShape(10.dp))
+                            .clickable { onTab(item) }.padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(item, color = if (active) BlueBright else Muted, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                    }
+                }
+            }
+        }
+        item {
+            when (tab) {
+                "Overview" -> Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                    ResultCard("SYNOPSIS", "A concise story summary will appear after video analysis.")
+                    ResultCard("DESCRIPTION", "Short and extended descriptions will be suggested from the reviewed transcript and scene findings.")
+                    ResultCard("CONTENT WARNINGS", "Timestamped warning candidates and confidence levels will appear here.")
+                    ResultCard("AGE SUITABILITY", "A suggested rating will be provided for creator review.")
+                    ResultCard("GENRES & KEYWORDS", "Suggested genres and searchable keywords will appear here.")
+                }
+                "Subtitles" -> ResultCard("SUBTITLE TRACK", "Timestamped subtitles and SRT/VTT export controls will appear after speech analysis.")
+                "Shorts" -> ResultCard("SHORTS SUGGESTIONS", "Potential highlight intervals will appear here. Studio will handle cutting, preview and export.")
+                else -> ResultCard("REVIEW & EDIT", "Creators will be able to edit generated metadata and choose exactly what to send to Studio.")
+            }
+        }
+        item {
+            InfoCard("CREATOR APPROVAL REQUIRED", "Nothing is published automatically. You choose which reviewed results are sent back to OAFLIX Studio.")
+        }
+        item {
+            OutlinedButton(
+                onClick = onChooseVideo,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, Blue)
+            ) {
+                Text("＋   SELECT VIDEO", color = BlueBright, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreenHeading(eyebrow: String, title: String, subtitle: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(eyebrow, color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
+        Text(title, color = White, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 31.sp)
+        Text(subtitle, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+    }
+}
+
+@Composable
+private fun StatusPill(label: String, mark: String) {
+    Row(
+        Modifier.background(Color(0xFF10233A), CircleShape).padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(mark, color = BlueBright, fontSize = 10.sp)
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = BlueBright, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+    }
+}
+
+@Composable
+private fun FeatureCard(symbol: String, title: String, subtitle: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier.background(Panel, RoundedCornerShape(17.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(symbol, color = BlueBright, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.6.sp)
+        Text(subtitle, color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+    }
+}
+
+@Composable
+private fun EmptyCard(title: String, subtitle: String) {
+    Column(
+        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(17.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(title, color = White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text(subtitle, color = Muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun StageRow(number: String, title: String, detail: String, status: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(37.dp).background(Color(0xFF14263C), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+            Text(number, color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(detail, color = Muted, fontSize = 10.sp)
+        }
+        Text(status, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+    }
+    HorizontalDivider(color = Line, thickness = 0.7.dp)
+}
+
+@Composable
+private fun InfoCard(title: String, body: String) {
+    Row(
+        Modifier.fillMaxWidth().background(Color(0xFF0D2035), RoundedCornerShape(15.dp)).padding(15.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text("✦", color = BlueBright, fontSize = 18.sp)
+        Spacer(Modifier.width(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
+            Text(body, color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+        }
+    }
+}
+
+@Composable
+private fun ResultCard(title: String, body: String) {
+    Column(
+        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(15.dp))
+            .border(1.dp, Line, RoundedCornerShape(15.dp)).padding(15.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text(title, color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+        Text(body, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+    }
+}
