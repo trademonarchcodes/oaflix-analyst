@@ -75,10 +75,10 @@ private fun AnalystApp() {
         Scaffold(
             containerColor = Night,
             bottomBar = {
-                NavigationBar(
-                    containerColor = Color(0xFF0A111D),
-                    contentColor = White,
-                    tonalElevation = 0.dp
+                Row(
+                    Modifier.fillMaxWidth().background(Color(0xFF0A111D)).padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceAround,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     NavItem("⌂", "Home", screen == Screen.HOME) { screen = Screen.HOME }
                     NavItem("◉", "Analysis", screen == Screen.ANALYSIS) { screen = Screen.ANALYSIS }
@@ -115,19 +115,14 @@ private fun AnalystApp() {
 
 @Composable
 private fun NavItem(icon: String, label: String, selected: Boolean, onClick: () -> Unit) {
-    NavigationBarItem(
-        selected = selected,
-        onClick = onClick,
-        icon = { Text(icon, fontSize = 21.sp, color = if (selected) BlueBright else Muted) },
-        label = { Text(label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
-        colors = NavigationBarItemDefaults.colors(
-            selectedIconColor = BlueBright,
-            selectedTextColor = BlueBright,
-            unselectedIconColor = Muted,
-            unselectedTextColor = Muted,
-            indicatorColor = Color(0xFF142A45)
-        )
-    )
+    Column(
+        Modifier.widthIn(min = 76.dp).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(icon, fontSize = 21.sp, color = if (selected) BlueBright else Muted)
+        Text(label, fontSize = 10.sp, color = if (selected) BlueBright else Muted, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+    }
 }
 
 @Composable
