@@ -1,5 +1,6 @@
 package com.devlyon.oaflixanalyst
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -22,8 +23,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Night = Color(0xFF070B14)
 private val Panel = Color(0xFF101827)
@@ -39,6 +44,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = android.graphics.Color.rgb(7, 11, 20)
         window.navigationBarColor = android.graphics.Color.rgb(7, 11, 20)
+        // Remove only abandoned Analyst-owned cache files after a process death.
+        runCatching { AnalysisWorkspace(this).recoverAbandonedWork() }
         setContent { AnalystApp() }
     }
 }
@@ -51,14 +58,31 @@ private fun AnalystApp() {
     var selectedVideo by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf("No video selected") }
     var resultTab by remember { mutableStateOf("Overview") }
+    var inspection by remember { mutableStateOf<VideoInspection?>(null) }
+    var inspectionError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            // Keep a read-only grant to the original document. Never copy or delete it.
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             selectedVideo = uri
             selectedName = uri.lastPathSegment?.substringAfterLast('/')?.take(48) ?: "Selected video"
+            inspection = null
+            inspectionError = null
             screen = Screen.ANALYSIS
+            scope.launch {
+                val inspected = withContext(Dispatchers.IO) {
+                    runCatching { VideoInspector.inspect(context, uri) }
+                }
+                inspected.onSuccess { inspection = it }
+                    .onFailure { inspectionError = it.message ?: "Video metadata could not be read." }
+            }
         }
     }
 
@@ -97,6 +121,8 @@ private fun AnalystApp() {
                     Screen.ANALYSIS -> AnalysisScreen(
                         selectedName = selectedName,
                         hasVideo = selectedVideo != null,
+                        inspection = inspection,
+                        inspectionError = inspectionError,
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
                         onOpenResults = { screen = Screen.RESULTS }
                     )
@@ -238,6 +264,8 @@ private fun HomeScreen(
 private fun AnalysisScreen(
     selectedName: String,
     hasVideo: Boolean,
+    inspection: VideoInspection?,
+    inspectionError: String?,
     onChooseVideo: () -> Unit,
     onOpenResults: () -> Unit
 ) {
@@ -263,6 +291,25 @@ private fun AnalysisScreen(
                     Text(if (hasVideo) selectedName else "YOUR VIDEO PREVIEW", color = White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (hasVideo) "Video selected • Not yet processed" else "Select a video to begin", color = Muted, fontSize = 12.sp)
                 }
+            }
+        }
+        item {
+            if (inspection != null) {
+                Text(
+                    "${inspection.width} × ${inspection.height} • ${inspection.durationMs / 1000}s • " +
+                        if (inspection.isLandscape) "Landscape video" else if (inspection.isPortrait) "Portrait video" else "Square video",
+                    color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.SemiBold
+                )
+                if (!inspection.isLandscape) {
+                    Text(
+                        "Portrait and square formats are intended for Shorts. Full-length OAFLIX videos should be landscape; the original file will not be cropped or changed.",
+                        color = Color(0xFFFFC66D), fontSize = 11.sp, lineHeight = 16.sp
+                    )
+                }
+            } else if (inspectionError != null) {
+                Text(inspectionError, color = Color(0xFFFF9B9B), fontSize = 11.sp)
+            } else if (hasVideo) {
+                Text("Reading video details…", color = Muted, fontSize = 11.sp)
             }
         }
         item {
