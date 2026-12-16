@@ -183,6 +183,8 @@ private fun AnalystApp() {
                         stage = analysisStage,
                         error = analysisError,
                         hasTranscript = transcription != null,
+                        sceneAnalysis = sceneAnalysis,
+                        shortsCandidates = shortsCandidates,
                         onStartAnalysis = {
                             val source = selectedVideo
                             val modelId = selectedModelId
@@ -423,6 +425,8 @@ private fun AnalysisScreen(
     stage: String,
     error: String?,
     hasTranscript: Boolean,
+    sceneAnalysis: SceneAnalysisResult?,
+    shortsCandidates: List<ShortsCandidate>,
     onStartAnalysis: () -> Unit,
     onCancelAnalysis: () -> Unit,
     onOpenModels: () -> Unit
@@ -506,7 +510,7 @@ private fun AnalysisScreen(
         }
         item {
             Button(
-                onClick = when { isRunning -> onCancelAnalysis; hasTranscript -> onOpenResults; hasVideo && isModelInstalled -> onStartAnalysis; else -> onChooseVideo },
+                onClick = when { isRunning -> onCancelAnalysis; hasTranscript -> onOpenResults; hasVideo && isModelInstalled -> onStartAnalysis; hasVideo -> onOpenModels; else -> onChooseVideo },
                 modifier = Modifier.fillMaxWidth().height(54.dp),
                 shape = RoundedCornerShape(15.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Blue)
