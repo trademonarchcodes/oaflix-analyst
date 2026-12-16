@@ -73,6 +73,8 @@ private fun AnalystApp() {
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     var selectedModelId by remember { mutableStateOf<String?>(null) }
     var transcription by remember { mutableStateOf<TranscriptionResult?>(null) }
+    var sceneAnalysis by remember { mutableStateOf<SceneAnalysisResult?>(null) }
+    var shortsCandidates by remember { mutableStateOf<List<ShortsCandidate>>(emptyList()) }
     var analysisJob by remember { mutableStateOf<Job?>(null) }
     var analysisProgress by remember { mutableFloatStateOf(0f) }
     var analysisStage by remember { mutableStateOf("Ready") }
@@ -118,6 +120,8 @@ private fun AnalystApp() {
             inspection = null
             inspectionError = null
             transcription = null
+            sceneAnalysis = null
+            shortsCandidates = emptyList()
             analysisProgress = 0f
             analysisStage = "Ready"
             analysisError = null
@@ -188,11 +192,15 @@ private fun AnalystApp() {
                                 analysisStage = "Starting"
                                 analysisJob = scope.launch {
                                     try {
-                                        transcription = analysisRunner.transcribe(
-                                            source, modelId,
+                                        val duration = inspection?.durationMs ?: throw IllegalStateException("Video details are still loading. Please try again.")
+                                        val result = analysisRunner.analyse(
+                                            source, duration, modelId,
                                             onStage = { analysisStage = it },
                                             onProgress = { analysisProgress = it }
                                         )
+                                        transcription = result.transcription
+                                        sceneAnalysis = result.scenes
+                                        shortsCandidates = result.shortsCandidates
                                         analysisProgress = 1f
                                         analysisStage = "Speech analysis complete"
                                         screen = Screen.RESULTS
@@ -215,6 +223,8 @@ private fun AnalystApp() {
                         hasVideo = selectedVideo != null,
                         selectedName = selectedName,
                         transcription = transcription,
+                        sceneAnalysis = sceneAnalysis,
+                        shortsCandidates = shortsCandidates,
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
                         onExportSrt = { exportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".srt") },
                         onExportVtt = { vttExportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".vtt") }
@@ -478,8 +488,8 @@ private fun AnalysisScreen(
             Spacer(Modifier.height(8.dp))
             StageRow("01", "Video inspection", "Resolution, duration and orientation", if (inspection != null) "DONE" else "WAITING")
             StageRow("02", "Audio & subtitles", "Speech recognition and timestamps", if (hasTranscript) "DONE" else if (isRunning) "RUNNING" else "WAITING")
-            StageRow("03", "Scene intelligence", "Visual events and content signals", "WAITING")
-            StageRow("04", "Story & Shorts insights", "Descriptions and highlight suggestions", "WAITING")
+            StageRow("03", "Scene changes", "Visual transition timestamps", if (sceneAnalysis != null) "DONE" else "WAITING")
+            StageRow("04", "Shorts candidates", "Speech-activity intervals for review", if (shortsCandidates.isNotEmpty()) "DONE" else "WAITING")
         }
         item {
             Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(15.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -518,11 +528,13 @@ private fun ResultsScreen(
     hasVideo: Boolean,
     selectedName: String,
     transcription: TranscriptionResult?,
+    sceneAnalysis: SceneAnalysisResult?,
+    shortsCandidates: List<ShortsCandidate>,
     onChooseVideo: () -> Unit,
     onExportSrt: () -> Unit,
     onExportVtt: () -> Unit
 ) {
-    val tabs = listOf("Overview", "Subtitles", "Shorts", "Edit")
+    val tabs = listOf("Overview", "Subtitles", "Scenes", "Shorts", "Edit")
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(20.dp),
@@ -536,7 +548,7 @@ private fun ResultsScreen(
                 Text("CURRENT PROJECT", color = BlueBright, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.4.sp)
                 Spacer(Modifier.height(7.dp))
                 Text(if (hasVideo) selectedName else "No video analysed yet", color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(if (hasVideo) "Waiting for the local analysis engine" else "Choose a video to prepare your first results package.", color = Muted, fontSize = 12.sp)
+                Text(if (transcription != null) "Local analysis results ready for creator review" else if (hasVideo) "Selected video • Analysis not yet completed" else "Choose a video to prepare your first results package.", color = Muted, fontSize = 12.sp)
             }
         }
         item {
@@ -578,7 +590,38 @@ private fun ResultsScreen(
                         OutlinedButton(onClick = onExportVtt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT WEBVTT", color = BlueBright) }
                     }
                 }
-                "Shorts" -> ResultCard("SHORTS SUGGESTIONS", "Potential highlight intervals will appear here. Studio will handle cutting, preview and export.")
+                "Scenes" -> if (sceneAnalysis == null) {
+                    ResultCard("SCENE CHANGES", "Run analysis to inspect visual transitions. These timestamps identify visual changes, not the meaning or safety of a scene.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ResultCard("VISUAL TRANSITIONS", "${sceneAnalysis.changes.size} transition candidates • ${sceneAnalysis.sampledFrames} frames sampled • ${sceneAnalysis.samplingIntervalMs / 1000}s sampling interval")
+                        sceneAnalysis.changes.take(100).forEachIndexed { index, change ->
+                            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(10.dp)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("${index + 1}", color = BlueBright, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(formatSubtitleTime(change.timestampMs), color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text("Visual difference ${(change.visualDifference * 100).toInt()}%", color = Muted, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                        Text("Scene-change detection only. It does not identify violence, smoking, nudity or other semantic content.", color = Muted, fontSize = 11.sp)
+                    }
+                }
+                "Shorts" -> if (shortsCandidates.isEmpty()) {
+                    ResultCard("SHORTS SUGGESTIONS", "Speech-activity candidates will appear here after transcription. A creator must review each interval; these are not semantic highlight rankings.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ResultCard("SPEECH-ACTIVITY CANDIDATES", "${shortsCandidates.size} possible intervals found from caption density and pauses. Review before sending to Studio.")
+                        shortsCandidates.forEachIndexed { index, candidate ->
+                            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("CANDIDATE ${index + 1}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("${formatSubtitleTime(candidate.startMs)} – ${formatSubtitleTime(candidate.endMs)}", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text("${candidate.captionCount} caption segments • ${(candidate.speechCoverage * 100).toInt()}% estimated speech coverage", color = Muted, fontSize = 10.sp)
+                            }
+                        }
+                        Text("These are speech-based intervals only, not AI judgements of whether a moment is engaging or suitable as a Short.", color = Muted, fontSize = 11.sp)
+                    }
+                }
                 else -> ResultCard("REVIEW & EDIT", "Creators will be able to edit generated metadata and choose exactly what to send to Studio.")
             }
         }
