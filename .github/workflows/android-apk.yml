@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - "android/**"
+      - ".gitmodules"
+      - "third_party/whisper.cpp"
       - ".github/workflows/android-apk.yml"
 
 permissions:
@@ -20,6 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -29,7 +33,7 @@ jobs:
           gradle-version: "8.9"
       - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-35 build-tools;35.0.0
+          packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1
       - name: Compile and assemble debug APK
         working-directory: android
         run: gradle --no-daemon assembleDebug
