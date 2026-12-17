@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { HOME, ANALYSIS, RESULTS, MODELS }
+private enum class Screen { HOME, ANALYSIS, RESULTS, MODELS, SETTINGS }
 
 private data class ClipExportRequest(val startMs: Long, val endMs: Long, val fileName: String)
 
@@ -346,6 +346,7 @@ private fun AnalystApp() {
                     NavItem("⌂", "Home", screen == Screen.HOME) { screen = Screen.HOME }
                     NavItem("◉", "Analysis", screen == Screen.ANALYSIS) { screen = Screen.ANALYSIS }
                     NavItem("▤", "Results", screen == Screen.RESULTS) { screen = Screen.RESULTS }
+                    NavItem("⚙", "Settings", screen == Screen.SETTINGS) { screen = Screen.SETTINGS }
                 }
             }
         ) { padding ->
@@ -430,6 +431,17 @@ private fun AnalystApp() {
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
                         onExportSrt = { exportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".srt") },
                         onExportVtt = { vttExportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".vtt") }
+                    )
+                    Screen.SETTINGS -> AnalystSettingsScreen(
+                        updateVersion = analystUpdateVersion,
+                        updateMessage = analystUpdateMessage,
+                        updateMandatory = analystUpdateMandatory,
+                        notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled(),
+                        analysisRunning = analysisSnapshot?.status == "running",
+                        onBack = { screen = Screen.HOME },
+                        onNotifications = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+                        onUpdates = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/trademonarchcodes/oaflix-analyst/releases")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+                        onOpenModels = { screen = Screen.MODELS }
                     )
                     Screen.MODELS -> ModelLibraryScreen(
                         models = modelManager.availableModels,
@@ -605,6 +617,37 @@ private fun NavItem(icon: String, label: String, selected: Boolean, onClick: () 
     }
 }
 
+@Composable
+private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String, updateMandatory: Boolean, notificationsEnabled: Boolean, analysisRunning: Boolean, onBack: () -> Unit, onNotifications: () -> Unit, onUpdates: () -> Unit, onOpenModels: () -> Unit) {
+    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            Text("SETTINGS", color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+            Text("Control your Analyst workspace.", color = White, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
+            Text("App status, notifications, offline models and updates.", color = Muted, fontSize = 13.sp)
+        }
+        item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text("APP VERSION", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(BuildConfig.VERSION_NAME + " (build " + BuildConfig.VERSION_CODE + ")", color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(if (analysisRunning) "Analysis is currently running." else "Analyst is ready.", color = if (analysisRunning) BlueBright else Muted, fontSize = 12.sp)
+        } }
+        item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("NOTIFICATIONS", color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(if (notificationsEnabled) "Enabled — Android can show analysis and model-download progress." else "Disabled — allow notifications to receive progress alerts.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            Button(onClick = onNotifications, modifier = Modifier.fillMaxWidth()) { Text(if (notificationsEnabled) "MANAGE NOTIFICATION PERMISSION" else "ENABLE NOTIFICATIONS") }
+        } }
+        item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("AI MODEL LIBRARY", color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Manage offline speech-recognition models and available downloads.", color = Muted, fontSize = 12.sp)
+            OutlinedButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) { Text("MANAGE MODELS") }
+        } }
+        item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("APP UPDATES", color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text((updateVersion?.let { "Version " + it + " is available" + if (updateMandatory) " — required." else "." }) ?: updateMessage, color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            Button(onClick = onUpdates, modifier = Modifier.fillMaxWidth()) { Text("OPEN UPDATE CENTRE") }
+        } }
+        item { OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("BACK TO HOME") } }
+    }
+}
 @Composable
 private fun HomeScreen(
     selectedName: String?,
