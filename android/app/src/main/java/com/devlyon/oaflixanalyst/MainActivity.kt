@@ -502,7 +502,7 @@ private fun AnalystApp() {
                         onOpenAnalysis = { screen = Screen.ANALYSIS },
                         onOpenResults = { screen = Screen.RESULTS },
                         onOpenModels = { screen = Screen.MODELS },
-                        onOpenPermissions = { tourStep = 0; tourComplete = false }
+                        onOpenPermissions = { tourStep = 0; screen = Screen.HOME; tourComplete = false }
                     )
                     Screen.ANALYSIS -> AnalysisScreen(
                         selectedName = selectedName,
