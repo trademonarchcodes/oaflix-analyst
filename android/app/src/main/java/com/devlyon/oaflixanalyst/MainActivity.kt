@@ -1216,6 +1216,12 @@ private fun AnalysisScreen(
             }
             val stageDurations = remember { mutableStateMapOf<String, Long>() }
             var activeStageElapsed by remember { mutableStateOf(0L) }
+            LaunchedEffect(stage) {
+                if (stage.equals("Starting analysis", ignoreCase = true)) {
+                    stageDurations.clear()
+                    activeStageElapsed = 0L
+                }
+            }
             val activeStageTitle = when (activeStep) {
                 2 -> "Audio preparation"
                 3 -> "Speech recognition"
