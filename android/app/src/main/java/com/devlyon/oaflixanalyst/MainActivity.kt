@@ -1203,6 +1203,7 @@ private fun ResultsScreen(
                     ResultCard("SHORT DESCRIPTION", storySuggestions?.shortDescription ?: "A concise description draft will appear after analysis.")
                     ResultCard("EXTENDED DESCRIPTION", storySuggestions?.extendedDescription ?: "A longer editable description draft will appear after analysis.")
                     ResultCard("GENRES", storySuggestions?.genres?.joinToString(" • ") ?: "Genre suggestions will appear when enough story or visual signals are available.")
+                    ResultCard("VISUAL CONTENT CATEGORIES", storySuggestions?.visualCategories?.joinToString(" • ") ?: "Broad visual categories will appear when recognised labels support them.")
                     ResultCard("SEARCH KEYWORDS", storySuggestions?.keywords?.joinToString(", ") ?: "Searchable keywords will appear after analysis.")
                     ResultCard("CONTENT SAFETY", "Visual labels and transcript clues are not a reliable safety or age-rating assessment. Review the full video before assigning a rating.")
                 }
