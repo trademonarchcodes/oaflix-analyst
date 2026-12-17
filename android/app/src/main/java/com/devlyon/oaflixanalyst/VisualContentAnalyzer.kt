@@ -87,8 +87,8 @@ object StorySuggestionEngine {
         val description = speech.take(5).joinToString(" ").take(220).ifBlank { synopsis }
         val extended = buildString {
             append(synopsis)
-            if (labelNames.isNotEmpty()) append("\\n\\nVisual elements recognised: ").append(labelNames.take(12).joinToString(", "))
-            append("\\n\\nGenerated locally as a draft. Review names, events and context before publishing.")
+            if (labelNames.isNotEmpty()) append("\n\nVisual elements recognised: ").append(labelNames.take(12).joinToString(", "))
+            append("\n\nGenerated locally as a draft. Review names, events and context before publishing.")
         }
         val genres = mutableListOf<String>()
         val joined = (words + labelNames.map { it.lowercase() }).joinToString(" ")
