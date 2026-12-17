@@ -9,6 +9,7 @@ import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import com.google.android.gms.tasks.Tasks
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -55,6 +56,8 @@ class VisualContentAnalyzer(private val context: Context) {
                     onProgress((index + 1f) / sampleCount)
                 }
                 best.values.sortedByDescending { it.confidence }.take(MAX_LABELS)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 throw IOException("On-device visual recognition could not inspect this video. Try another video or device.", failure)
             } finally {
