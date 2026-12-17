@@ -1212,13 +1212,13 @@ private fun ResultsScreen(
                     ResultCard("STORY AI", "Run analysis to generate editable synopsis, description, genre and keyword drafts from the actual transcript and visual labels.")
                 } else Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     OutlinedTextField(value = storySuggestions.synopsis, onValueChange = { onStoryDraftChange(storySuggestions.copy(synopsis = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Synopsis") }, minLines = 3)
-                    OutlinedTextField(value = storySuggestions.shortDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(shortDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Short description") }, minLines = 2)
+                    OutlinedTextField(value = storySuggestions.shortDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(shortDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Content advisory (short description)") }, minLines = 2)
                     OutlinedTextField(value = storySuggestions.extendedDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(extendedDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Extended description") }, minLines = 4)
                     OutlinedTextField(value = storySuggestions.genres.joinToString(", "), onValueChange = { onStoryDraftChange(storySuggestions.copy(genres = it.split(",").map(String::trim).filter(String::isNotBlank))) }, modifier = Modifier.fillMaxWidth(), label = { Text("Genres (comma separated)") }, minLines = 1)
                     OutlinedTextField(value = storySuggestions.keywords.joinToString(", "), onValueChange = { onStoryDraftChange(storySuggestions.copy(keywords = it.split(",").map(String::trim).filter(String::isNotBlank))) }, modifier = Modifier.fillMaxWidth(), label = { Text("Keywords (comma separated)") }, minLines = 2)
                     ResultCard("VISUAL CONTENT CATEGORIES", storySuggestions.visualCategories.joinToString(" • ").ifBlank { "No broad visual category confidently matched." })
-                    ResultCard("REVIEW NOTE", "These are local draft suggestions, not an LLM-generated final synopsis. Verify names, plot details and context before publishing.")
-                    ResultCard("CONTENT SAFETY", "Visual labels and transcript clues are not a reliable safety or age-rating assessment. Review the full video before assigning a rating.")
+                    ResultCard("SYNOPSIS", "This offline draft deliberately does not invent a plot summary. Connect the AI story-writing service to generate a proper synopsis from the transcript and scene context.")
+                    ResultCard("CONTENT ADVISORY REVIEW", "Possible indicators are not confirmed events. Check the complete video and correct the advisory before publishing or assigning an age rating.")
                 }
                 "Subtitles" -> if (transcription == null) {
                     ResultCard("SUBTITLE TRACK", "Run offline speech analysis to generate timestamped subtitles.")
