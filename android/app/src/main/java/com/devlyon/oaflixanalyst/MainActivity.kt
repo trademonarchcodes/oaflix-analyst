@@ -97,8 +97,8 @@ private fun AnalystApp() {
         }
     }
     val vttExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/vtt")) { uri ->
-        val result = transcription
-        if (uri != null && result != null) scope.launch {
+        val segments = editedSegments
+        if (uri != null && segments.isNotEmpty()) scope.launch {
             runCatching { withContext(Dispatchers.IO) {
                 context.contentResolver.openOutputStream(uri, "w")?.use { SubtitleFormatter.writeWebVtt(segments, it) }
                     ?: throw IOException("The subtitle file could not be created.")
@@ -425,7 +425,7 @@ private fun HomeScreen(
 @Composable
 private fun AnalysisScreen(
     selectedName: String,
-    videoUri: Uri,
+    videoUri: Uri?,
     hasVideo: Boolean,
     inspection: VideoInspection?,
     inspectionError: String?,
@@ -453,7 +453,7 @@ private fun AnalysisScreen(
             ScreenHeading("ANALYSIS WORKSPACE", "Every frame. Every detail.", "Your video is processed privately on this device.")
         }
         item {
-            if (hasVideo) {
+            if (videoUri != null) {
                 VideoPreview(videoUri = videoUri, title = selectedName)
             } else {
                 Box(
