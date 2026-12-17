@@ -221,7 +221,7 @@ private fun AnalystApp() {
             clipExportJob = scope.launch {
                 var output: java.io.File? = null
                 try {
-                    output = clipExporter.export(source, request.startMs, request.endMs, request.cropVertical) { clipExportProgress = it }
+                    output = clipExporter.export(source, request.startMs, request.endMs) { clipExportProgress = it }
                     clipExporter.copyTo(output, destination)
                     output = null
                     clipExportMessage = "Saved " + request.fileName + " successfully."
