@@ -69,7 +69,7 @@ jobs:
         env:
           ANALYST_VERSION_CODE: ${{ github.run_number }}
           ANALYST_VERSION_NAME: 0.1.${{ github.run_number }}
-        run: gradle --no-daemon assembleDebug assembleRelease
+        run: gradle --no-daemon assembleDebug assembleRelease bundleRelease
 
       - name: Verify APKs and release signing certificate
         run: |
@@ -84,7 +84,11 @@ jobs:
           mkdir -p output
           cp "$DEBUG_APK" output/OAFLIX-Analyst-debug.apk
           cp "$RELEASE_APK" output/OAFLIX-Analyst-release.apk
-          sha256sum output/OAFLIX-Analyst-debug.apk output/OAFLIX-Analyst-release.apk
+          AAB=android/app/build/outputs/bundle/release/app-release.aab
+          test -s "$AAB"
+          unzip -t "$AAB" >/dev/null
+          cp "$AAB" output/OAFLIX-Analyst-Play-Store.aab
+          sha256sum output/OAFLIX-Analyst-debug.apk output/OAFLIX-Analyst-release.apk output/OAFLIX-Analyst-Play-Store.aab
 
       - uses: actions/upload-artifact@v4
         with:
@@ -92,6 +96,7 @@ jobs:
           path: |
             output/OAFLIX-Analyst-debug.apk
             output/OAFLIX-Analyst-release.apk
+            output/OAFLIX-Analyst-Play-Store.aab
             output-signing-certificate.txt
           if-no-files-found: error
           retention-days: 7
