@@ -75,36 +75,55 @@ class VisualContentAnalyzer(private val context: Context) {
 
 /** Creates editable metadata drafts from the real transcript and visual labels. */
 object StorySuggestionEngine {
+    /**
+     * Offline fallback only. Image labels are never written into viewer-facing
+     * synopsis/description fields: they are weak visual clues, not story context.
+     * A real synopsis requires a language model grounded in the transcript and scenes.
+     */
     fun suggest(transcript: TranscriptionResult, labels: List<VisualLabel>): StorySuggestions {
         val speech = transcript.segments.map { it.text.trim() }.filter { it.isNotBlank() }
-        val words = speech.flatMap { it.lowercase().split(Regex("[^\\p{L}\\p{N}']+")) }.filter { it.length > 2 }
-        val labelNames = labels.sortedByDescending { it.confidence }.map { it.text }.distinctBy { it.lowercase() }
-        val synopsis = when {
-            speech.isEmpty() && labelNames.isEmpty() -> "No clear story details were detected. Add a synopsis after reviewing the video."
-            speech.isEmpty() -> "The sampled visuals feature " + labelNames.take(5).joinToString(", ") + ". Review the footage and add the story context."
-            else -> {
-                val excerpt = speech.take(3).joinToString(" ").take(420)
-                val visual = labelNames.take(4).takeIf { it.isNotEmpty() }?.joinToString(", ")
-                if (visual == null) excerpt else excerpt + " The visuals include " + visual + "."
+        val transcriptText = speech.joinToString(" ").lowercase()
+        val labelNames = labels.sortedByDescending { it.confidence }
+            .map { it.text.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }
+
+        val advisoryRules = linkedMapOf(
+            "Possible strong language" to listOf("fuck", "shit", "bitch", "asshole", "damn"),
+            "Possible violence" to listOf("kill", "murder", "blood", "weapon", "shoot", "stab", "fight", "attack"),
+            "Possible smoking or tobacco use" to listOf("smoking", "cigarette", "cigar", "tobacco", "vape", "vaping"),
+            "Possible alcohol use" to listOf("alcohol", "beer", "wine", "drunk", "whiskey", "vodka"),
+            "Possible drug references" to listOf("cocaine", "heroin", "marijuana", "weed", "drug"),
+            "Possible sexual content" to listOf("sex", "sexual", "nude", "nudity"),
+            "Possible self-harm references" to listOf("suicide", "self-harm", "cut myself")
+        )
+        val visualAdvisories = listOf(
+            "Possible smoking or tobacco use" to listOf("cigarette", "cigar", "smoking", "tobacco", "vape"),
+            "Possible violence" to listOf("weapon", "gun", "blood", "fight", "violence")
+        )
+        val advisories = buildList {
+            advisoryRules.forEach { (advisory, terms) ->
+                if (terms.any { Regex("\\b" + Regex.escape(it) + "\\b").containsMatchIn(transcriptText) }) add(advisory)
+            }
+            visualAdvisories.forEach { (advisory, terms) ->
+                if (labelNames.any { label -> terms.any { term -> label.contains(term, ignoreCase = true) } } && advisory !in this) add(advisory)
             }
         }
-        val description = speech.take(5).joinToString(" ").take(220).ifBlank { synopsis }
-        val extended = buildString {
-            append(synopsis)
-            if (labelNames.isNotEmpty()) append("\n\nVisual elements recognised: ").append(labelNames.take(12).joinToString(", "))
-            append("\n\nGenerated locally as a draft. Review names, events and context before publishing.")
+        val shortDescription = if (advisories.isEmpty()) {
+            "No specific content advisory was confidently detected by the local draft. Review the full video before publishing."
+        } else {
+            advisories.joinToString("; ") + ". These are possible indicators from automated analysis; review the full video to confirm."
         }
-        val genres = mutableListOf<String>()
+
+        val words = speech.flatMap { it.lowercase().split(Regex("[^\\p{L}\\p{N}']+")) }.filter { it.length > 3 }
         val joined = (words + labelNames.map { it.lowercase() }).joinToString(" ")
+        val genres = mutableListOf<String>()
         if (listOf("love", "relationship", "wedding", "romance").any { it in joined }) genres += "Romance"
         if (listOf("fight", "battle", "war", "chase", "action").any { it in joined }) genres += "Action"
         if (listOf("laugh", "comedy", "funny", "joke").any { it in joined }) genres += "Comedy"
         if (listOf("family", "mother", "father", "child", "home").any { it in joined }) genres += "Drama"
         if (listOf("music", "song", "dance", "concert").any { it in joined }) genres += "Music"
-        if (genres.isEmpty() && labelNames.isNotEmpty()) genres += "General"
-        val keywords = (words.filter { it.length >= 4 }.groupingBy { it }.eachCount().entries
-            .sortedByDescending { it.value }.take(12).map { it.key } + labelNames.take(8).map { it.lowercase() })
-            .distinct().take(18)
+        val keywords = words.groupingBy { it }.eachCount().entries
+            .sortedByDescending { it.value }.take(12).map { it.key }.distinct()
+
         val categoryRules = linkedMapOf(
             "People" to listOf("person", "people", "face", "human", "crowd"),
             "Animals" to listOf("animal", "dog", "cat", "bird", "horse", "wildlife"),
@@ -115,7 +134,16 @@ object StorySuggestionEngine {
             "Places" to listOf("building", "city", "street", "house", "indoor", "outdoor"),
             "Music & Performance" to listOf("music", "musical", "instrument", "dance", "stage")
         )
-        val categories = categoryRules.filterValues { terms -> labelNames.any { label -> terms.any { it.equals(label, true) || label.contains(it, true) } } }.keys.toList()
-        return StorySuggestions(synopsis, description, extended, genres, keywords, categories)
+        val categories = categoryRules.filterValues { terms ->
+            labelNames.any { label -> terms.any { it.equals(label, true) || label.contains(it, true) } }
+        }.keys.toList()
+
+        val synopsis = "Synopsis not generated: the offline draft cannot reliably understand the video's story. Generate an AI synopsis from the transcript and scene context, then review it before publishing."
+        val extended = buildString {
+            append("AI-generated story summary is not available in this offline draft.")
+            if (speech.isNotEmpty()) append("\\n\\nA transcript is available for story analysis; it should be summarized in context rather than copied as a synopsis.")
+            append("\\n\\nAutomated content advisories are possible indicators, not a confirmed age rating. Review the full video.")
+        }
+        return StorySuggestions(synopsis, shortDescription, extended, genres, keywords, categories)
     }
 }
