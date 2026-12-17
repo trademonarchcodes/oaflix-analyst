@@ -141,7 +141,7 @@ private object AnalystAuth {
 
 private enum class Screen { HOME, ANALYSIS, RESULTS, MODELS, SETTINGS }
 
-private data class ClipExportRequest(val startMs: Long, val endMs: Long, val fileName: String)
+private data class ClipExportRequest(val startMs: Long, val endMs: Long, val fileName: String, val cropVertical: Boolean)
 
 @Composable
 private fun AnalystApp() {
@@ -163,7 +163,11 @@ private fun AnalystApp() {
     var analystUpdateDownloadId by remember { mutableStateOf<Long?>(null) }
     var analystUpdateReadyUri by remember { mutableStateOf<Uri?>(null) }
     var analystUpdateMessage by remember { mutableStateOf("Checking for updates…") }
-    var showUpdateCentre by remember { mutableStateOf(false) }
+    var updateCheckNonce by remember { mutableIntStateOf(0) }
+    var updateCheckRunning by remember { mutableStateOf(true) }
+    var analystUpdateProgress by remember { mutableFloatStateOf(0f) }
+    var analystUpdateDownloadedBytes by remember { mutableLongStateOf(0L) }
+    var analystUpdateTotalBytes by remember { mutableLongStateOf(-1L) }
     fun deferAnalystUpdate() {
         if (analystUpdateVersion.isNullOrBlank()) return
         val prefs = context.getSharedPreferences("oaflix_analyst_update_alerts", android.content.Context.MODE_PRIVATE)
@@ -193,6 +197,8 @@ private fun AnalystApp() {
     var editedSegments by remember { mutableStateOf<List<SubtitleSegment>>(emptyList()) }
     var sceneAnalysis by remember { mutableStateOf<SceneAnalysisResult?>(null) }
     var shortsCandidates by remember { mutableStateOf<List<ShortsCandidate>>(emptyList()) }
+    var visualLabels by remember { mutableStateOf<List<VisualLabel>>(emptyList()) }
+    var storySuggestions by remember { mutableStateOf<StorySuggestions?>(null) }
     var analysisSnapshot by remember { mutableStateOf<AnalysisJobSnapshot?>(null) }
     var restoredSourceUri by remember { mutableStateOf<String?>(null) }
     var analysisProgress by remember { mutableFloatStateOf(0f) }
@@ -215,7 +221,7 @@ private fun AnalystApp() {
             clipExportJob = scope.launch {
                 var output: java.io.File? = null
                 try {
-                    output = clipExporter.export(source, request.startMs, request.endMs) { clipExportProgress = it }
+                    output = clipExporter.export(source, request.startMs, request.endMs, request.cropVertical) { clipExportProgress = it }
                     clipExporter.copyTo(output, destination)
                     output = null
                     clipExportMessage = "Saved " + request.fileName + " successfully."
@@ -270,7 +276,8 @@ private fun AnalystApp() {
         authChecking = false
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(updateCheckNonce) {
+        updateCheckRunning = true
         val manifest = withContext(Dispatchers.IO) {
             runCatching {
                 val connection = (java.net.URL("https://raw.githubusercontent.com/trademonarchcodes/oaflix-analyst/main/update.json").openConnection() as java.net.HttpURLConnection)
@@ -293,6 +300,9 @@ private fun AnalystApp() {
             val lastDeferredVersion = prefs.getString("last_deferred_version", "").orEmpty()
             if (versionCode <= BuildConfig.VERSION_CODE) {
                 prefs.edit().putInt("defer_count", 0).putString("last_deferred_version", "").apply()
+                analystUpdateVersion = null
+                analystUpdateUrl = null
+                analystUpdateMandatory = false
                 analystUpdateMessage = "OAFLIX Analyst is up to date."
             } else if (parsed.scheme == "https" && parsed.host == "github.com" && parsed.path.orEmpty().contains("/releases/download/")) {
                 analystUpdateVersion = version
@@ -304,27 +314,36 @@ private fun AnalystApp() {
                 analystUpdateMessage = "The update manifest did not contain a trusted APK link."
             }
         } else {
-            analystUpdateMessage = "Could not check for updates. You can retry from the app update screen."
+            analystUpdateMessage = "Could not check for updates. Tap CHECK AGAIN to retry."
         }
+        updateCheckRunning = false
     }
 
     LaunchedEffect(analystUpdateDownloadId) {
         val downloadId = analystUpdateDownloadId ?: return@LaunchedEffect
         val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
         while (analystUpdateReadyUri == null && analystUpdateDownloadId == downloadId) {
-            val status = withContext(Dispatchers.IO) {
+            val info = withContext(Dispatchers.IO) {
                 manager.query(android.app.DownloadManager.Query().setFilterById(downloadId))?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getInt(cursor.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS)) else -1
-                } ?: -1
+                    if (cursor.moveToFirst()) Triple(
+                        cursor.getInt(cursor.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS)),
+                        cursor.getLong(cursor.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
+                        cursor.getLong(cursor.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                    ) else Triple(-1, 0L, -1L)
+                } ?: Triple(-1, 0L, -1L)
             }
-            when (status) {
+            analystUpdateDownloadedBytes = info.second
+            analystUpdateTotalBytes = info.third
+            analystUpdateProgress = if (info.third > 0L) (info.second.toFloat() / info.third.toFloat()).coerceIn(0f, 1f) else 0f
+            when (info.first) {
                 android.app.DownloadManager.STATUS_SUCCESSFUL -> {
+                    analystUpdateProgress = 1f
                     analystUpdateReadyUri = manager.getUriForDownloadedFile(downloadId)
                     analystUpdateMessage = if (analystUpdateReadyUri != null) "Update downloaded. Tap INSTALL to open Android's installer." else "The update file could not be opened."
                     break
                 }
                 android.app.DownloadManager.STATUS_FAILED -> {
-                    analystUpdateMessage = "The update download failed. Check your connection and try again."
+                    analystUpdateMessage = "The update download failed. Tap RETRY DOWNLOAD."
                     analystUpdateDownloadId = null
                     break
                 }
@@ -368,6 +387,8 @@ private fun AnalystApp() {
             }
             snapshot.scenes?.let { sceneAnalysis = it }
             if (snapshot.shorts.isNotEmpty()) shortsCandidates = snapshot.shorts
+            visualLabels = snapshot.visualLabels
+            storySuggestions = snapshot.story
         }
         AnalysisJobStore.load(context)?.let { initial ->
             applySnapshot(initial)
@@ -406,6 +427,8 @@ private fun AnalystApp() {
             editedSegments = emptyList()
             sceneAnalysis = null
             shortsCandidates = emptyList()
+            visualLabels = emptyList()
+            storySuggestions = null
             analysisProgress = 0f
             analysisStage = "Ready"
             analysisError = null
@@ -536,13 +559,21 @@ private fun AnalystApp() {
                         clipExportMessage = clipExportMessage,
                         clipExportError = clipExportError,
                         isExportingClip = clipExportJob?.isActive == true,
-                        onExportClip = { start, end, name ->
+                        onExportClip = { start, end, name, vertical ->
                             val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "OAFLIX-clip" } + ".mp4"
-                            pendingClip = ClipExportRequest(start, end, safeName)
+                            pendingClip = ClipExportRequest(start, end, safeName, vertical)
                             clipExportLauncher.launch(safeName)
                         },
                         transcription = transcription,
                         sceneAnalysis = sceneAnalysis,
+                        visualLabels = visualLabels,
+                        storySuggestions = storySuggestions,
+                        onStoryDraftChange = { updated ->
+                            storySuggestions = updated
+                            AnalysisJobStore.load(context)?.let { snapshot ->
+                                runCatching { AnalysisJobStore.save(context, snapshot.copy(story = updated)) }
+                            }
+                        },
                         shortsCandidates = shortsCandidates,
                         editedSegments = editedSegments,
                         onEditSegment = { index, segment -> editedSegments = editedSegments.toMutableList().also { it[index] = segment } },
@@ -556,6 +587,39 @@ private fun AnalystApp() {
                         updateMandatory = analystUpdateMandatory,
                         notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled(),
                         analysisRunning = analysisSnapshot?.status == "running",
+                        updateProgress = analystUpdateProgress,
+                        updateCheckRunning = updateCheckRunning,
+                        updateDownloadActive = analystUpdateDownloadId != null,
+                        updateReady = analystUpdateReadyUri != null,
+                        onCheckUpdates = { updateCheckNonce++; analystUpdateMessage = "Checking for updates…" },
+                        onDownloadUpdate = {
+                            val url = analystUpdateUrl
+                            if (!url.isNullOrBlank() && analystUpdateDownloadId == null) {
+                                analystUpdateProgress = 0f
+                                analystUpdateReadyUri = null
+                                val request = android.app.DownloadManager.Request(Uri.parse(url))
+                                    .setTitle("OAFLIX Analyst update")
+                                    .setDescription("Downloading version " + (analystUpdateVersion ?: "latest"))
+                                    .setMimeType("application/vnd.android.package-archive")
+                                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                    .setAllowedOverMetered(true).setAllowedOverRoaming(false)
+                                    .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "OAFLIX-Analyst-update.apk")
+                                val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+                                analystUpdateDownloadId = manager.enqueue(request)
+                                analystUpdateMessage = "Downloading update…"
+                            }
+                        },
+                        onInstallUpdate = {
+                            val readyUri = analystUpdateReadyUri
+                            if (readyUri != null) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                                    context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    analystUpdateMessage = "Allow Analyst to install updates, return here, then tap INSTALL."
+                                } else {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(readyUri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                }
+                            }
+                        },
                         signedInEmail = authSession?.email.orEmpty(),
                         signedInRole = authSession?.role.orEmpty(),
                         onSignOut = {
@@ -565,7 +629,6 @@ private fun AnalystApp() {
                         },
                         onBack = { screen = Screen.HOME },
                         onNotifications = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
-                        onUpdates = { showUpdateCentre = true },
                         onOpenModels = { screen = Screen.MODELS }
                     )
                     Screen.MODELS -> ModelLibraryScreen(
@@ -626,61 +689,40 @@ private fun AnalystApp() {
                 }
             }
         }
-        if ((analystUpdateVersion != null && tourComplete) || showUpdateCentre) {
-            val updateAvailable = analystUpdateVersion != null
+        if (analystUpdateVersion != null && tourComplete) {
             AlertDialog(
-                onDismissRequest = {
-                    if (!analystUpdateMandatory && analystUpdateDownloadId == null) {
-                        if (updateAvailable) deferAnalystUpdate()
-                        showUpdateCentre = false
-                    }
-                },
-                title = { Text(
-                    if (analystUpdateMandatory) "OAFLIX Analyst update required"
-                    else if (updateAvailable) "OAFLIX Analyst update available"
-                    else "OAFLIX Analyst update centre",
-                    fontWeight = FontWeight.ExtraBold
-                ) },
-                text = { Text(
-                    analystUpdateMessage + "\n\nInstalled version: ${BuildConfig.VERSION_NAME}" +
-                        (analystUpdateVersion?.let { "\nAvailable version: $it" } ?: ""),
-                    color = Muted, lineHeight = 20.sp
-                ) },
+                onDismissRequest = { if (!analystUpdateMandatory && analystUpdateDownloadId == null) deferAnalystUpdate() },
+                title = { Text(if (analystUpdateMandatory) "OAFLIX Analyst update required" else "OAFLIX Analyst update available", fontWeight = FontWeight.ExtraBold) },
+                text = { Text(analystUpdateMessage + "\n\nInstalled version: ${BuildConfig.VERSION_NAME}\nAvailable version: $analystUpdateVersion", color = Muted, lineHeight = 20.sp) },
                 confirmButton = {
-                    if (updateAvailable) {
-                        TextButton(onClick = {
-                            val readyUri = analystUpdateReadyUri
-                            if (readyUri != null) {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-                                    context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}" )).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    analystUpdateMessage = "Allow OAFLIX Analyst to install updates, return here, then tap INSTALL again."
-                                } else {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(readyUri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                                }
-                            } else if (analystUpdateDownloadId == null) {
-                                val url = analystUpdateUrl
-                                if (!url.isNullOrBlank()) {
-                                    val request = android.app.DownloadManager.Request(Uri.parse(url))
-                                        .setTitle("OAFLIX Analyst update")
-                                        .setDescription("Downloading version $analystUpdateVersion")
-                                        .setMimeType("application/vnd.android.package-archive")
-                                        .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                        .setAllowedOverMetered(true).setAllowedOverRoaming(false)
-                                        .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "OAFLIX-Analyst-update.apk")
-                                    val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
-                                    analystUpdateDownloadId = manager.enqueue(request)
-                                    analystUpdateMessage = "Downloading update. Android will show download progress in notifications."
-                                }
+                    TextButton(onClick = {
+                        val readyUri = analystUpdateReadyUri
+                        if (readyUri != null) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}" )).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                analystUpdateMessage = "Allow OAFLIX Analyst to install updates, return here, then tap INSTALL again."
+                            } else {
+                                context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(readyUri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
                             }
-                        }) { Text(if (analystUpdateReadyUri != null) "INSTALL" else if (analystUpdateDownloadId != null) "DOWNLOADING…" else "UPDATE NOW", color = BlueBright, fontWeight = FontWeight.Bold) }
-                    } else {
-                        TextButton(onClick = { showUpdateCentre = false }) { Text("CLOSE", color = BlueBright) }
-                    }
+                        } else if (analystUpdateDownloadId == null) {
+                            val url = analystUpdateUrl
+                            if (!url.isNullOrBlank()) {
+                                val request = android.app.DownloadManager.Request(Uri.parse(url))
+                                    .setTitle("OAFLIX Analyst update")
+                                    .setDescription("Downloading version $analystUpdateVersion")
+                                    .setMimeType("application/vnd.android.package-archive")
+                                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                    .setAllowedOverMetered(true).setAllowedOverRoaming(false)
+                                    .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "OAFLIX-Analyst-update.apk")
+                                val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+                                analystUpdateDownloadId = manager.enqueue(request)
+                                analystUpdateMessage = "Downloading update. Android will show download progress in notifications."
+                            }
+                        }
+                    }) { Text(if (analystUpdateReadyUri != null) "INSTALL" else if (analystUpdateDownloadId != null) "DOWNLOADING…" else "DOWNLOAD UPDATE", color = BlueBright, fontWeight = FontWeight.Bold) }
                 },
                 dismissButton = {
-                    if (updateAvailable && !analystUpdateMandatory && analystUpdateDownloadId == null) {
-                        TextButton(onClick = { deferAnalystUpdate(); showUpdateCentre = false }) { Text("NOT NOW") }
-                    }
+                    if (!analystUpdateMandatory && analystUpdateDownloadId == null) TextButton(onClick = { deferAnalystUpdate() }) { Text("NOT NOW") }
                 }
             )
         }
@@ -806,7 +848,7 @@ private fun NavItem(icon: String, label: String, selected: Boolean, onClick: () 
 }
 
 @Composable
-private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String, updateMandatory: Boolean, notificationsEnabled: Boolean, analysisRunning: Boolean, signedInEmail: String, signedInRole: String, onSignOut: () -> Unit, onBack: () -> Unit, onNotifications: () -> Unit, onUpdates: () -> Unit, onOpenModels: () -> Unit) {
+private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String, updateMandatory: Boolean, notificationsEnabled: Boolean, analysisRunning: Boolean, updateProgress: Float, updateCheckRunning: Boolean, updateDownloadActive: Boolean, updateReady: Boolean, onCheckUpdates: () -> Unit, onDownloadUpdate: () -> Unit, onInstallUpdate: () -> Unit, signedInEmail: String, signedInRole: String, onSignOut: () -> Unit, onBack: () -> Unit, onNotifications: () -> Unit, onOpenModels: () -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Text("SETTINGS", color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
@@ -834,10 +876,26 @@ private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String,
             Text("Manage offline speech-recognition models and available downloads.", color = Muted, fontSize = 12.sp)
             OutlinedButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) { Text("MANAGE MODELS") }
         } }
-        item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("APP UPDATES", color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text((updateVersion?.let { "Version " + it + " is available" + if (updateMandatory) " — required." else "." }) ?: updateMessage, color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
-            Button(onClick = onUpdates, modifier = Modifier.fillMaxWidth()) { Text("OPEN UPDATE CENTRE") }
+        item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text("APP UPDATE CENTRE", color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Installed: " + BuildConfig.VERSION_NAME + " • build " + BuildConfig.VERSION_CODE, color = Muted, fontSize = 11.sp)
+            Text((updateVersion?.let { "Available: " + it + if (updateMandatory) " — required." else "" }) ?: updateMessage, color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            if (updateDownloadActive) {
+                LinearProgressIndicator(progress = { updateProgress }, modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
+                Text("Downloading update: " + (updateProgress * 100).toInt() + "%", color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            } else if (updateReady) {
+                Text("Download complete. Ready for Android installation.", color = BlueBright, fontSize = 11.sp)
+            }
+            OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth(), enabled = !updateCheckRunning && !updateDownloadActive) {
+                Text(if (updateCheckRunning) "CHECKING…" else "CHECK FOR UPDATES")
+            }
+            if (updateReady) {
+                Button(onClick = onInstallUpdate, modifier = Modifier.fillMaxWidth()) { Text("INSTALL UPDATE") }
+            } else if (updateVersion != null) {
+                Button(onClick = onDownloadUpdate, modifier = Modifier.fillMaxWidth(), enabled = !updateDownloadActive) {
+                    Text(if (updateMessage.contains("failed", ignoreCase = true)) "RETRY DOWNLOAD" else "DOWNLOAD UPDATE")
+                }
+            }
         } }
         item { OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("BACK TO HOME") } }
     }
@@ -1085,9 +1143,12 @@ private fun ResultsScreen(
     clipExportMessage: String?,
     clipExportError: String?,
     isExportingClip: Boolean,
-    onExportClip: (Long, Long, String) -> Unit,
+    onExportClip: (Long, Long, String, Boolean) -> Unit,
     transcription: TranscriptionResult?,
     sceneAnalysis: SceneAnalysisResult?,
+    visualLabels: List<VisualLabel>,
+    storySuggestions: StorySuggestions?,
+    onStoryDraftChange: (StorySuggestions) -> Unit,
     shortsCandidates: List<ShortsCandidate>,
     editedSegments: List<SubtitleSegment>,
     onEditSegment: (Int, SubtitleSegment) -> Unit,
@@ -1095,7 +1156,15 @@ private fun ResultsScreen(
     onExportSrt: () -> Unit,
     onExportVtt: () -> Unit
 ) {
-    val tabs = listOf("Overview", "Subtitles", "Scenes", "Shorts", "Edit")
+    val tabs = listOf("Overview", "Subtitles", "Scenes", "Visual", "Shorts", "Edit")
+    var cropVertical by remember { mutableStateOf(true) }
+    val firstCandidate = shortsCandidates.firstOrNull()
+    var shortsStartText by remember(shortsCandidates) { mutableStateOf(firstCandidate?.startMs?.toString() ?: "0") }
+    var shortsEndText by remember(shortsCandidates) { mutableStateOf(firstCandidate?.endMs?.toString() ?: "0") }
+    val customStart = shortsStartText.toLongOrNull()
+    val customEnd = shortsEndText.toLongOrNull()
+    val customRangeValid = customStart != null && customEnd != null && customStart >= 0L && customEnd > customStart &&
+        (durationMs == null || customEnd <= durationMs)
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(20.dp),
@@ -1139,12 +1208,17 @@ private fun ResultsScreen(
         }
         item {
             when (tab) {
-                "Overview" -> Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                    ResultCard("SYNOPSIS", "A concise story summary will appear after video analysis.")
-                    ResultCard("DESCRIPTION", "Short and extended descriptions will be suggested from the reviewed transcript and scene findings.")
-                    ResultCard("CONTENT WARNINGS", "Timestamped warning candidates and confidence levels will appear here.")
-                    ResultCard("AGE SUITABILITY", "A suggested rating will be provided for creator review.")
-                    ResultCard("GENRES & KEYWORDS", "Suggested genres and searchable keywords will appear here.")
+                "Overview" -> if (storySuggestions == null) {
+                    ResultCard("STORY AI", "Run analysis to generate editable synopsis, description, genre and keyword drafts from the actual transcript and visual labels.")
+                } else Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                    OutlinedTextField(value = storySuggestions.synopsis, onValueChange = { onStoryDraftChange(storySuggestions.copy(synopsis = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Synopsis") }, minLines = 3)
+                    OutlinedTextField(value = storySuggestions.shortDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(shortDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Short description") }, minLines = 2)
+                    OutlinedTextField(value = storySuggestions.extendedDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(extendedDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Extended description") }, minLines = 4)
+                    OutlinedTextField(value = storySuggestions.genres.joinToString(", "), onValueChange = { onStoryDraftChange(storySuggestions.copy(genres = it.split(",").map(String::trim).filter(String::isNotBlank))) }, modifier = Modifier.fillMaxWidth(), label = { Text("Genres (comma separated)") }, minLines = 1)
+                    OutlinedTextField(value = storySuggestions.keywords.joinToString(", "), onValueChange = { onStoryDraftChange(storySuggestions.copy(keywords = it.split(",").map(String::trim).filter(String::isNotBlank))) }, modifier = Modifier.fillMaxWidth(), label = { Text("Keywords (comma separated)") }, minLines = 2)
+                    ResultCard("VISUAL CONTENT CATEGORIES", storySuggestions.visualCategories.joinToString(" • ").ifBlank { "No broad visual category confidently matched." })
+                    ResultCard("REVIEW NOTE", "These are local draft suggestions, not an LLM-generated final synopsis. Verify names, plot details and context before publishing.")
+                    ResultCard("CONTENT SAFETY", "Visual labels and transcript clues are not a reliable safety or age-rating assessment. Review the full video before assigning a rating.")
                 }
                 "Subtitles" -> if (transcription == null) {
                     ResultCard("SUBTITLE TRACK", "Run offline speech analysis to generate timestamped subtitles.")
@@ -1177,7 +1251,7 @@ private fun ResultsScreen(
                                         Text("Visual difference ${(change.visualDifference * 100).toInt()}%", color = Muted, fontSize = 10.sp)
                                     }
                                 }
-                                Button(onClick = { onExportClip(change.timestampMs, clipEnd, "OAFLIX-scene-${index + 1}") }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && clipEnd > change.timestampMs && !isExportingClip) {
+                                Button(onClick = { onExportClip(change.timestampMs, clipEnd, "OAFLIX-scene-${index + 1}", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && clipEnd > change.timestampMs && !isExportingClip) {
                                     Text("EXPORT SCENE MP4", fontWeight = FontWeight.Bold)
                                 }
                             }
@@ -1185,22 +1259,53 @@ private fun ResultsScreen(
                         Text("Scene-change detection only. It does not identify violence, smoking, nudity or other semantic content.", color = Muted, fontSize = 11.sp)
                     }
                 }
+                "Visual" -> if (visualLabels.isEmpty()) {
+                    ResultCard("VISUAL RECOGNITION", "On-device image labelling results will appear here after analysis. Labels are broad visual hints, not a safety verdict.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        ResultCard("RECOGNISED VISUAL ELEMENTS", "${visualLabels.size} labels from sampled frames. Confidence is a model score, not certainty.")
+                        visualLabels.forEach { label ->
+                            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(11.dp)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(label.text, color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("Around ${formatSubtitleTime(label.timestampMs)}", color = Muted, fontSize = 10.sp)
+                                }
+                                Text("${(label.confidence * 100).toInt()}%", color = BlueBright, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
                 "Shorts" -> if (shortsCandidates.isEmpty()) {
-                    ResultCard("SHORTS SUGGESTIONS", "Speech-activity candidates will appear here after transcription. A creator must review each interval; these are not semantic highlight rankings.")
+                    ResultCard("SHORTS SUGGESTIONS", "Speech and dialogue-based candidates will appear here after transcription. Review every suggested moment before export.")
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ResultCard("SPEECH-ACTIVITY CANDIDATES", "${shortsCandidates.size} possible intervals found from caption density and pauses. Review before sending to Studio.")
-                        shortsCandidates.forEachIndexed { index, candidate ->
+                        ResultCard("SHORTS AI CANDIDATES", "${shortsCandidates.size} candidate moments ranked using speech continuity, dialogue cues and caption density. This is a review shortlist, not a guarantee of virality.")
+                        Text("CUSTOM CLIP RANGE", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = shortsStartText, onValueChange = { shortsStartText = it.filter(Char::isDigit) }, modifier = Modifier.weight(1f), label = { Text("Start (ms)") }, singleLine = true)
+                            OutlinedTextField(value = shortsEndText, onValueChange = { shortsEndText = it.filter(Char::isDigit) }, modifier = Modifier.weight(1f), label = { Text("End (ms)") }, singleLine = true)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = cropVertical, onCheckedChange = { cropVertical = it })
+                            Column {
+                                Text("Portrait 9:16 crop", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("Centre-crops to a vertical frame for Shorts.", color = Muted, fontSize = 10.sp)
+                            }
+                        }
+                        Button(onClick = { onExportClip(customStart!!, customEnd!!, "OAFLIX-custom-short", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && customRangeValid && !isExportingClip) {
+                            Text("EXPORT CUSTOM MP4", fontWeight = FontWeight.Bold)
+                        }
+                        shortsCandidates.sortedByDescending { it.highlightScore }.forEachIndexed { index, candidate ->
                             Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("CANDIDATE ${index + 1}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("CANDIDATE ${index + 1} • SCORE ${candidate.highlightScore}/100", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                                 Text("${formatSubtitleTime(candidate.startMs)} – ${formatSubtitleTime(candidate.endMs)}", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Text("${candidate.captionCount} caption segments • ${(candidate.speechCoverage * 100).toInt()}% estimated speech coverage", color = Muted, fontSize = 10.sp)
-                                Button(onClick = { onExportClip(candidate.startMs, candidate.endMs, "OAFLIX-short-${index + 1}") }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && !isExportingClip) {
-                                    Text("EXPORT SHORT MP4", fontWeight = FontWeight.Bold)
+                                Text("${candidate.captionCount} caption segments • ${(candidate.speechCoverage * 100).toInt()}% speech coverage • ${candidate.reason}", color = Muted, fontSize = 10.sp)
+                                Button(onClick = { shortsStartText = candidate.startMs.toString(); shortsEndText = candidate.endMs.toString() }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("USE THIS RANGE", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
-                        Text("These are speech-based intervals only, not AI judgements of whether a moment is engaging or suitable as a Short.", color = Muted, fontSize = 11.sp)
+                        Text("The ranking uses local transcript signals and should be treated as an editing aid, not a prediction of audience engagement.", color = Muted, fontSize = 11.sp)
                     }
                 }
                 else -> if (transcription == null) {
