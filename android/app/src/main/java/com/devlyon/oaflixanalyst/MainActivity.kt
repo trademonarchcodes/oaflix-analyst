@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import java.io.IOException
 
 private val Night = Color(0xFF070B14)
@@ -83,11 +84,10 @@ private fun AnalystApp() {
     var editedSegments by remember { mutableStateOf<List<SubtitleSegment>>(emptyList()) }
     var sceneAnalysis by remember { mutableStateOf<SceneAnalysisResult?>(null) }
     var shortsCandidates by remember { mutableStateOf<List<ShortsCandidate>>(emptyList()) }
-    var analysisJob by remember { mutableStateOf<Job?>(null) }
+    var analysisSnapshot by remember { mutableStateOf<AnalysisJobSnapshot?>(null) }
     var analysisProgress by remember { mutableFloatStateOf(0f) }
     var analysisStage by remember { mutableStateOf("Ready") }
     var analysisError by remember { mutableStateOf<String?>(null) }
-    val analysisRunner = remember(context) { AnalysisRunner(context) }
     val clipExporter = remember(context) { VideoClipExporter(context) }
     var pendingClip by remember { mutableStateOf<ClipExportRequest?>(null) }
     var clipExportProgress by remember { mutableFloatStateOf(0f) }
@@ -147,6 +147,47 @@ private fun AnalystApp() {
         installedModelIds = runCatching { modelManager.installedModels().map { it.spec.id }.toSet() }
             .getOrDefault(emptySet())
         if (selectedModelId !in installedModelIds) selectedModelId = installedModelIds.firstOrNull()
+    }
+
+    // Restore the last project and follow the foreground service while it works.
+    LaunchedEffect(context) {
+        fun applySnapshot(snapshot: AnalysisJobSnapshot) {
+            analysisSnapshot = snapshot
+            analysisProgress = snapshot.progress
+            analysisStage = snapshot.stage
+            analysisError = snapshot.error
+            if (snapshot.sourceUri.isNotBlank()) {
+                selectedVideo = runCatching { Uri.parse(snapshot.sourceUri) }.getOrNull()
+                selectedName = snapshot.sourceName
+                if (snapshot.modelId.isNotBlank()) selectedModelId = snapshot.modelId
+                if (selectedVideo != null) {
+                    scope.launch {
+                        val inspected = withContext(Dispatchers.IO) {
+                            runCatching { VideoInspector.inspect(context, selectedVideo!!) }
+                        }
+                        inspected.onSuccess { inspection = it }
+                    }
+                }
+            }
+            snapshot.transcription?.let {
+                transcription = it
+                editedSegments = it.segments
+            }
+            snapshot.scenes?.let { sceneAnalysis = it }
+            if (snapshot.shorts.isNotEmpty()) shortsCandidates = snapshot.shorts
+            if (snapshot.status == "completed") screen = Screen.RESULTS
+            else if (snapshot.status == "running") screen = Screen.ANALYSIS
+        }
+        AnalysisJobStore.load(context)?.let { applySnapshot(it) }
+        while (true) {
+            delay(700)
+            AnalysisJobStore.load(context)?.let { snapshot ->
+                if (snapshot.status == "running" || snapshot.status == "completed" ||
+                    snapshot.status == "failed" || snapshot.status == "cancelled") {
+                    applySnapshot(snapshot)
+                }
+            }
+        }
     }
 
     val videoPicker = rememberLauncherForActivityResult(
@@ -223,7 +264,7 @@ private fun AnalystApp() {
                         onOpenResults = { screen = Screen.RESULTS },
                         selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
                         isModelInstalled = selectedModelId?.let { it in installedModelIds } == true,
-                        isRunning = analysisJob?.isActive == true,
+                        isRunning = analysisSnapshot?.status == "running",
                         progress = analysisProgress,
                         stage = analysisStage,
                         error = analysisError,
@@ -233,36 +274,30 @@ private fun AnalystApp() {
                         onStartAnalysis = {
                             val source = selectedVideo
                             val modelId = selectedModelId
-                            if (source != null && modelId != null && analysisJob?.isActive != true) {
+                            val duration = inspection?.durationMs
+                            if (source != null && modelId != null && duration != null &&
+                                analysisSnapshot?.status != "running") {
                                 analysisError = null
                                 analysisProgress = 0f
-                                analysisStage = "Starting"
-                                analysisJob = scope.launch {
-                                    try {
-                                        val duration = inspection?.durationMs ?: throw IllegalStateException("Video details are still loading. Please try again.")
-                                        val result = analysisRunner.analyse(
-                                            source, duration, modelId,
-                                            onStage = { analysisStage = it },
-                                            onProgress = { analysisProgress = it }
-                                        )
-                                        transcription = result.transcription
-                                        editedSegments = result.transcription.segments
-                                        sceneAnalysis = result.scenes
-                                        shortsCandidates = result.shortsCandidates
-                                        analysisProgress = 1f
-                                        analysisStage = "Speech analysis complete"
-                                        screen = Screen.RESULTS
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                        analysisStage = "Cancelled"
-                                        throw cancelled
-                                    } catch (failure: Exception) {
-                                        analysisError = failure.message ?: "Analysis failed. Your original video remains safe."
-                                        analysisStage = "Could not complete"
-                                    } finally { analysisJob = null }
+                                analysisStage = "Starting analysis"
+                                val initial = AnalysisJobSnapshot(
+                                    status = "running", sourceUri = source.toString(),
+                                    sourceName = selectedName, durationMs = duration,
+                                    modelId = modelId, stage = "Starting analysis", progress = 0f
+                                )
+                                runCatching {
+                                    AnalysisJobStore.save(context, initial)
+                                    analysisSnapshot = initial
+                                    AnalysisForegroundService.start(context, source, selectedName, duration, modelId)
+                                }.onFailure {
+                                    analysisSnapshot = initial.copy(status = "failed", error = it.message ?: "Could not start background analysis.")
+                                    analysisError = it.message ?: "Could not start background analysis."
                                 }
+                            } else if (duration == null) {
+                                analysisError = "Video details are still loading. Please try again."
                             }
                         },
-                        onCancelAnalysis = { analysisJob?.cancel() },
+                        onCancelAnalysis = { AnalysisForegroundService.cancel(context) },
                         onOpenModels = { screen = Screen.MODELS }
                     )
                     Screen.RESULTS -> ResultsScreen(
