@@ -300,6 +300,9 @@ private fun AnalystApp() {
             val lastDeferredVersion = prefs.getString("last_deferred_version", "").orEmpty()
             if (versionCode <= BuildConfig.VERSION_CODE) {
                 prefs.edit().putInt("defer_count", 0).putString("last_deferred_version", "").apply()
+                analystUpdateVersion = null
+                analystUpdateUrl = null
+                analystUpdateMandatory = false
                 analystUpdateMessage = "OAFLIX Analyst is up to date."
             } else if (parsed.scheme == "https" && parsed.host == "github.com" && parsed.path.orEmpty().contains("/releases/download/")) {
                 analystUpdateVersion = version
