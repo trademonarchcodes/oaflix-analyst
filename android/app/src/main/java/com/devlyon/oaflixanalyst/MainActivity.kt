@@ -763,7 +763,7 @@ private fun AnalystApp() {
             )
         }
 
-        if (!tourComplete) {
+        if (authSession != null && !tourComplete) {
             val tourTitles = listOf("WELCOME TO OAFLIX ANALYST", "YOUR FILES STAY UNDER YOUR CONTROL", "NOTIFICATIONS & BACKGROUND ANALYSIS", "EXPORTS & APP UPDATES", "YOU'RE READY")
             val tourBodies = listOf(
                 "This guided setup is required before entering Analyst. It introduces the workspace and the permissions Android controls.",
