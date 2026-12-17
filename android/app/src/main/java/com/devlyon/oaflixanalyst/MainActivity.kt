@@ -24,6 +24,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +78,7 @@ private fun AnalystApp() {
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     var selectedModelId by remember { mutableStateOf<String?>(null) }
     var transcription by remember { mutableStateOf<TranscriptionResult?>(null) }
+    var editedSegments by remember { mutableStateOf<List<SubtitleSegment>>(emptyList()) }
     var sceneAnalysis by remember { mutableStateOf<SceneAnalysisResult?>(null) }
     var shortsCandidates by remember { mutableStateOf<List<ShortsCandidate>>(emptyList()) }
     var analysisJob by remember { mutableStateOf<Job?>(null) }
@@ -81,10 +87,10 @@ private fun AnalystApp() {
     var analysisError by remember { mutableStateOf<String?>(null) }
     val analysisRunner = remember(context) { AnalysisRunner(context) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
-        val result = transcription
-        if (uri != null && result != null) scope.launch {
+        val segments = editedSegments
+        if (uri != null && segments.isNotEmpty()) scope.launch {
             runCatching { withContext(Dispatchers.IO) {
-                context.contentResolver.openOutputStream(uri, "w")?.use { SubtitleFormatter.writeSrt(result.segments, it) }
+                context.contentResolver.openOutputStream(uri, "w")?.use { SubtitleFormatter.writeSrt(segments, it) }
                     ?: throw IOException("The subtitle file could not be created.")
             } }.onSuccess { modelMessage = "SRT subtitles exported successfully." }
                 .onFailure { modelError = it.message ?: "Subtitle export failed." }
@@ -94,7 +100,7 @@ private fun AnalystApp() {
         val result = transcription
         if (uri != null && result != null) scope.launch {
             runCatching { withContext(Dispatchers.IO) {
-                context.contentResolver.openOutputStream(uri, "w")?.use { SubtitleFormatter.writeWebVtt(result.segments, it) }
+                context.contentResolver.openOutputStream(uri, "w")?.use { SubtitleFormatter.writeWebVtt(segments, it) }
                     ?: throw IOException("The subtitle file could not be created.")
             } }.onSuccess { modelMessage = "WebVTT subtitles exported successfully." }
                 .onFailure { modelError = it.message ?: "Subtitle export failed." }
@@ -120,6 +126,7 @@ private fun AnalystApp() {
             inspection = null
             inspectionError = null
             transcription = null
+            editedSegments = emptyList()
             sceneAnalysis = null
             shortsCandidates = emptyList()
             analysisProgress = 0f
@@ -172,6 +179,7 @@ private fun AnalystApp() {
                     )
                     Screen.ANALYSIS -> AnalysisScreen(
                         selectedName = selectedName,
+                        videoUri = selectedVideo,
                         hasVideo = selectedVideo != null,
                         inspection = inspection,
                         inspectionError = inspectionError,
@@ -202,6 +210,7 @@ private fun AnalystApp() {
                                             onProgress = { analysisProgress = it }
                                         )
                                         transcription = result.transcription
+                                        editedSegments = result.transcription.segments
                                         sceneAnalysis = result.scenes
                                         shortsCandidates = result.shortsCandidates
                                         analysisProgress = 1f
@@ -228,6 +237,8 @@ private fun AnalystApp() {
                         transcription = transcription,
                         sceneAnalysis = sceneAnalysis,
                         shortsCandidates = shortsCandidates,
+                        editedSegments = editedSegments,
+                        onEditSegment = { index, segment -> editedSegments = editedSegments.toMutableList().also { it[index] = segment } },
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
                         onExportSrt = { exportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".srt") },
                         onExportVtt = { vttExportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".vtt") }
@@ -292,8 +303,8 @@ private fun NavItem(icon: String, label: String, selected: Boolean, onClick: () 
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Text(icon, fontSize = 21.sp, color = if (selected) BlueBright else Muted)
-        Text(label, fontSize = 10.sp, color = if (selected) BlueBright else Muted, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+        Text(icon, fontSize = 25.sp, color = if (selected) BlueBright else Muted, fontWeight = FontWeight.Bold)
+        Text(label, fontSize = 12.sp, color = if (selected) BlueBright else Muted, fontWeight = FontWeight.ExtraBold)
     }
 }
 
@@ -414,6 +425,7 @@ private fun HomeScreen(
 @Composable
 private fun AnalysisScreen(
     selectedName: String,
+    videoUri: Uri,
     hasVideo: Boolean,
     inspection: VideoInspection?,
     inspectionError: String?,
@@ -441,19 +453,14 @@ private fun AnalysisScreen(
             ScreenHeading("ANALYSIS WORKSPACE", "Every frame. Every detail.", "Your video is processed privately on this device.")
         }
         item {
-            Box(
-                Modifier.fillMaxWidth().height(205.dp)
-                    .background(
-                        Brush.linearGradient(listOf(Color(0xFF102A48), Color(0xFF080E18), Color(0xFF101B2B))),
-                        RoundedCornerShape(22.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("▶", color = BlueBright, fontSize = 42.sp)
-                    Text(if (hasVideo) selectedName else "YOUR VIDEO PREVIEW", color = White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (hasVideo) "Video selected • Not yet processed" else "Select a video to begin", color = Muted, fontSize = 12.sp)
-                }
+            if (hasVideo) {
+                VideoPreview(videoUri = videoUri, title = selectedName)
+            } else {
+                Box(
+                    Modifier.fillMaxWidth().height(205.dp)
+                        .background(Brush.linearGradient(listOf(Color(0xFF102A48), Color(0xFF080E18), Color(0xFF101B2B))), RoundedCornerShape(22.dp)),
+                    contentAlignment = Alignment.Center
+                ) { Text("SELECT A VIDEO TO PREVIEW", color = Muted, fontWeight = FontWeight.Bold) }
             }
         }
         item {
@@ -535,6 +542,8 @@ private fun ResultsScreen(
     transcription: TranscriptionResult?,
     sceneAnalysis: SceneAnalysisResult?,
     shortsCandidates: List<ShortsCandidate>,
+    editedSegments: List<SubtitleSegment>,
+    onEditSegment: (Int, SubtitleSegment) -> Unit,
     onChooseVideo: () -> Unit,
     onExportSrt: () -> Unit,
     onExportVtt: () -> Unit
@@ -627,7 +636,18 @@ private fun ResultsScreen(
                         Text("These are speech-based intervals only, not AI judgements of whether a moment is engaging or suitable as a Short.", color = Muted, fontSize = 11.sp)
                     }
                 }
-                else -> ResultCard("REVIEW & EDIT", "Creators will be able to edit generated metadata and choose exactly what to send to Studio.")
+                else -> if (transcription == null) {
+                    ResultCard("SUBTITLE EDITOR", "Run speech analysis first. You will be able to correct every caption and its timing before exporting.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ResultCard("EDIT SUBTITLES", "Changes here are applied to both SRT and WebVTT exports. Your original video remains unchanged.")
+                        editedSegments.forEachIndexed { index, segment ->
+                            SubtitleEditorRow(index = index, segment = segment, onChange = { onEditSegment(index, it) })
+                        }
+                        Button(onClick = onExportSrt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT EDITED SRT") }
+                        OutlinedButton(onClick = onExportVtt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT EDITED WEBVTT", color = BlueBright) }
+                    }
+                }
             }
         }
         item {
