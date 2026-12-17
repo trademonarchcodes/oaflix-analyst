@@ -71,3 +71,5 @@ class AnalysisRunner(context: Context) {
         }
     }
 }
+
+// Keep the rebased Analyst visual-analysis changes covered by pull-request compilation.
