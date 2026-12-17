@@ -46,6 +46,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
+import org.json.JSONArray
 
 private val Night = Color(0xFF070B14)
 private val Panel = Color(0xFF101827)
@@ -64,6 +68,74 @@ class MainActivity : ComponentActivity() {
         // Remove only abandoned Analyst-owned cache files after a process death.
         runCatching { AnalysisWorkspace(this).recoverAbandonedWork() }
         setContent { AnalystApp() }
+    }
+}
+
+private const val ANALYST_SUPABASE_URL = "https://ucmjkynbsuwvaqtfzrcq.supabase.co"
+private const val ANALYST_SUPABASE_KEY = "sb_publishable_M-YFR6WlHVbmPQiq6GY3Yg_-6ec8GOP"
+
+private data class AnalystAuthSession(val accessToken: String, val refreshToken: String, val email: String, val role: String)
+
+private object AnalystAuth {
+    private fun request(path: String, method: String = "GET", token: String? = null, body: JSONObject? = null): Pair<Int, String> {
+        val c = URL(ANALYST_SUPABASE_URL + path).openConnection() as HttpURLConnection
+        c.requestMethod = method
+        c.connectTimeout = 15000
+        c.readTimeout = 20000
+        c.setRequestProperty("apikey", ANALYST_SUPABASE_KEY)
+        c.setRequestProperty("Accept", "application/json")
+        if (!token.isNullOrBlank()) c.setRequestProperty("Authorization", "Bearer " + token)
+        if (body != null) {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        }
+        return try {
+            val status = c.responseCode
+            val stream = if (status in 200..299) c.inputStream else c.errorStream
+            status to (stream?.bufferedReader()?.use { it.readText() } ?: "")
+        } finally { c.disconnect() }
+    }
+
+    fun signIn(email: String, password: String): AnalystAuthSession {
+        val (status, raw) = request("/auth/v1/token?grant_type=password", "POST", body = JSONObject().put("email", email).put("password", password))
+        val auth = runCatching { JSONObject(raw) }.getOrNull()
+        if (status !in 200..299 || auth == null) {
+            val message = auth?.optString("msg").takeUnless { it.isNullOrBlank() }
+                ?: auth?.optString("message").takeUnless { it.isNullOrBlank() }
+                ?: "Sign-in failed. Check your email and password."
+            throw IOException(message)
+        }
+        return verify(auth.getString("access_token"), auth.optString("refresh_token"), email)
+    }
+
+    fun restore(access: String, refresh: String, fallbackEmail: String): AnalystAuthSession {
+        val current = runCatching { verify(access, refresh, fallbackEmail) }.getOrNull()
+        if (current != null) return current
+        if (refresh.isBlank()) throw IOException("Your session has expired. Please sign in again.")
+        val (status, raw) = request("/auth/v1/token?grant_type=refresh_token", "POST", body = JSONObject().put("refresh_token", refresh))
+        val auth = runCatching { JSONObject(raw) }.getOrNull()
+        if (status !in 200..299 || auth == null) throw IOException("Your session has expired. Please sign in again.")
+        return verify(auth.getString("access_token"), auth.optString("refresh_token", refresh), fallbackEmail)
+    }
+
+    private fun verify(access: String, refresh: String, fallbackEmail: String): AnalystAuthSession {
+        val (userStatus, userRaw) = request("/auth/v1/user", token = access)
+        val user = runCatching { JSONObject(userRaw) }.getOrNull()
+        if (userStatus !in 200..299 || user == null) throw IOException("Your session is invalid. Please sign in again.")
+        val userId = user.optString("id")
+        if (userId.isBlank()) throw IOException("The signed-in account could not be verified.")
+        val path = "/rest/v1/studio_memberships?select=role,status&user_id=eq.$userId&limit=1"
+        val (membershipStatus, membershipRaw) = request(path, token = access)
+        val memberships = runCatching { JSONArray(membershipRaw) }.getOrNull()
+        if (membershipStatus !in 200..299 || memberships == null || memberships.length() == 0) {
+            throw IOException("This account does not have an OAFLIX Studio creator or administrator membership.")
+        }
+        val membership = memberships.getJSONObject(0)
+        val role = membership.optString("role")
+        if (membership.optString("status") != "active") throw IOException("Your OAFLIX Studio membership is suspended. Contact an administrator.")
+        if (role !in setOf("creator", "moderator", "super_admin")) throw IOException("This account is not authorised to use OAFLIX Analyst.")
+        return AnalystAuthSession(access, refresh, user.optString("email", fallbackEmail), role)
     }
 }
 
