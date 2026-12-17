@@ -108,7 +108,9 @@ jobs:
           name: OAFLIX Analyst 0.1.${{ github.run_number }}
           prerelease: false
           generate_release_notes: true
-          files: output/OAFLIX-Analyst-release.apk
+          files: |
+            output/OAFLIX-Analyst-release.apk
+            output/OAFLIX-Analyst-Play-Store.aab
           body: |
             Official production-signed OAFLIX Analyst Android release.
             Preserve the existing signing identity for in-place updates.
