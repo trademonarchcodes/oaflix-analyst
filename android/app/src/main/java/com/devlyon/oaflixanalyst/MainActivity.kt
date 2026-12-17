@@ -134,7 +134,7 @@ private object AnalystAuth {
         val membership = memberships.getJSONObject(0)
         val role = membership.optString("role")
         if (membership.optString("status") != "active") throw IOException("Your OAFLIX Studio membership is suspended. Contact an administrator.")
-        if (role !in setOf("creator", "moderator", "super_admin")) throw IOException("This account is not authorised to use OAFLIX Analyst.")
+        if (role !in setOf("creator", "super_admin")) throw IOException("OAFLIX Analyst access is limited to active creators and super administrators.")
         return AnalystAuthSession(access, refresh, user.optString("email", fallbackEmail), role)
     }
 }
