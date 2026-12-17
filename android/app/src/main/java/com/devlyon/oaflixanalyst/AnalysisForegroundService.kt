@@ -36,7 +36,9 @@ data class AnalysisJobSnapshot(
     val error: String? = null,
     val transcription: TranscriptionResult? = null,
     val scenes: SceneAnalysisResult? = null,
-    val shorts: List<ShortsCandidate> = emptyList()
+    val shorts: List<ShortsCandidate> = emptyList(),
+    val visualLabels: List<VisualLabel> = emptyList(),
+    val story: StorySuggestions? = null
 )
 
 object AnalysisJobStore {
@@ -72,8 +74,17 @@ object AnalysisJobStore {
         }
         val candidates = JSONArray()
         snapshot.shorts.forEach { candidates.put(JSONObject().put("start", it.startMs).put("end", it.endMs)
-            .put("count", it.captionCount).put("coverage", it.speechCoverage.toDouble())) }
+            .put("count", it.captionCount).put("coverage", it.speechCoverage.toDouble())
+            .put("score", it.highlightScore).put("reason", it.reason)) }
         json.put("shorts", candidates)
+        val labels = JSONArray()
+        snapshot.visualLabels.forEach { labels.put(JSONObject().put("text", it.text).put("confidence", it.confidence.toDouble()).put("time", it.timestampMs)) }
+        json.put("visualLabels", labels)
+        snapshot.story?.let { story ->
+            json.put("story", JSONObject().put("synopsis", story.synopsis).put("shortDescription", story.shortDescription)
+                .put("extendedDescription", story.extendedDescription).put("genres", JSONArray(story.genres))
+                .put("keywords", JSONArray(story.keywords)).put("visualCategories", JSONArray(story.visualCategories)))
+        }
 
         val temp = File(target.parentFile, "current.json.tmp")
         temp.writeText(json.toString(), Charsets.UTF_8)
@@ -116,7 +127,22 @@ object AnalysisJobStore {
         val shortsArray = json.optJSONArray("shorts") ?: JSONArray()
         val shorts = (0 until shortsArray.length()).map { index ->
             val item = shortsArray.getJSONObject(index)
-            ShortsCandidate(item.getLong("start"), item.getLong("end"), item.getInt("count"), item.getDouble("coverage").toFloat())
+            ShortsCandidate(item.getLong("start"), item.getLong("end"), item.getInt("count"), item.getDouble("coverage").toFloat(),
+                item.optInt("score", 0), item.optString("reason", "Speech activity"))
+        }
+        val labelArray = json.optJSONArray("visualLabels") ?: JSONArray()
+        val visualLabels = (0 until labelArray.length()).map { index ->
+            val item = labelArray.getJSONObject(index)
+            VisualLabel(item.getString("text"), item.optDouble("confidence").toFloat(), item.optLong("time"))
+        }
+        val storyJson = json.optJSONObject("story")
+        val story = storyJson?.let { value ->
+            fun strings(key: String): List<String> {
+                val array = value.optJSONArray(key) ?: JSONArray()
+                return (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }
+            }
+            StorySuggestions(value.optString("synopsis"), value.optString("shortDescription"),
+                value.optString("extendedDescription"), strings("genres"), strings("keywords"), strings("visualCategories"))
         }
         AnalysisJobSnapshot(
             status = json.getString("status"),
@@ -127,7 +153,8 @@ object AnalysisJobStore {
             stage = json.optString("stage", "Ready"),
             progress = json.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
             error = json.optString("error").takeUnless { it == "null" || it.isBlank() },
-            transcription = transcript, scenes = scene, shorts = shorts
+            transcription = transcript, scenes = scene, shorts = shorts,
+            visualLabels = visualLabels, story = story
         )
     }.getOrNull()
 }
@@ -170,7 +197,7 @@ class AnalysisForegroundService : Service() {
                         val completed = previous.copy(
                             status = "completed", stage = "Analysis complete", progress = 1f,
                             transcription = result.transcription, scenes = result.scenes, shorts = result.shortsCandidates,
-                            error = null
+                            visualLabels = result.visualLabels, story = result.story, error = null
                         )
                         AnalysisJobStore.save(this@AnalysisForegroundService, completed)
                         updateNotification("Analysis complete", 100, false)
