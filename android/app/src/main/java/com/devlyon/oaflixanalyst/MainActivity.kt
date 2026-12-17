@@ -782,6 +782,14 @@ private fun AnalystApp() {
                 text = { Text(analystUpdateMessage + "\n\nInstalled version: ${BuildConfig.VERSION_NAME}\nAvailable version: $analystUpdateVersion", color = Muted, lineHeight = 20.sp) },
                 confirmButton = {
                     TextButton(onClick = {
+                        if (playStoreInstalled) {
+                            val info = playUpdateInfo
+                            (context as? Activity)?.let { activity ->
+                                if (info != null && info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE) {
+                                    playUpdateManager.startUpdateFlowForResult(info, AppUpdateType.IMMEDIATE, activity, 8412)
+                                } else { updateCheckNonce++; analystUpdateMessage = "Checking Google Play for an update…" }
+                            }
+                        } else {
                         val readyUri = analystUpdateReadyUri
                         if (readyUri != null) {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
@@ -805,6 +813,7 @@ private fun AnalystApp() {
                                 analystUpdateMessage = "Downloading update. Android will show download progress in notifications."
                             }
                         }
+                        }
                     }) { Text(if (analystUpdateReadyUri != null) "INSTALL" else if (analystUpdateDownloadId != null) "DOWNLOADING…" else "DOWNLOAD UPDATE", color = BlueBright, fontWeight = FontWeight.Bold) }
                 },
                 dismissButton = {
@@ -813,7 +822,7 @@ private fun AnalystApp() {
             )
         }
 
-        if (!tourComplete) {
+        if (authSession != null && !tourComplete) {
             val tourTitles = listOf("WELCOME TO OAFLIX ANALYST", "YOUR FILES STAY UNDER YOUR CONTROL", "NOTIFICATIONS & BACKGROUND ANALYSIS", "EXPORTS & APP UPDATES", "YOU'RE READY")
             val tourBodies = listOf(
                 "This guided setup is required before entering Analyst. It introduces the workspace and the permissions Android controls.",
