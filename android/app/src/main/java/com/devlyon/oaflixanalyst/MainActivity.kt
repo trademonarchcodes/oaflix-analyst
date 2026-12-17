@@ -568,6 +568,12 @@ private fun AnalystApp() {
                         sceneAnalysis = sceneAnalysis,
                         visualLabels = visualLabels,
                         storySuggestions = storySuggestions,
+                        onStoryDraftChange = { updated ->
+                            storySuggestions = updated
+                            AnalysisJobStore.load(context)?.let { snapshot ->
+                                runCatching { AnalysisJobStore.save(context, snapshot.copy(story = updated)) }
+                            }
+                        },
                         shortsCandidates = shortsCandidates,
                         editedSegments = editedSegments,
                         onEditSegment = { index, segment -> editedSegments = editedSegments.toMutableList().also { it[index] = segment } },
@@ -1142,6 +1148,7 @@ private fun ResultsScreen(
     sceneAnalysis: SceneAnalysisResult?,
     visualLabels: List<VisualLabel>,
     storySuggestions: StorySuggestions?,
+    onStoryDraftChange: (StorySuggestions) -> Unit,
     shortsCandidates: List<ShortsCandidate>,
     editedSegments: List<SubtitleSegment>,
     onEditSegment: (Int, SubtitleSegment) -> Unit,
@@ -1201,13 +1208,16 @@ private fun ResultsScreen(
         }
         item {
             when (tab) {
-                "Overview" -> Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                    ResultCard("SYNOPSIS DRAFT", storySuggestions?.synopsis ?: "Run analysis to generate a synopsis from speech and recognised visual content.")
-                    ResultCard("SHORT DESCRIPTION", storySuggestions?.shortDescription ?: "A concise description draft will appear after analysis.")
-                    ResultCard("EXTENDED DESCRIPTION", storySuggestions?.extendedDescription ?: "A longer editable description draft will appear after analysis.")
-                    ResultCard("GENRES", storySuggestions?.genres?.joinToString(" • ") ?: "Genre suggestions will appear when enough story or visual signals are available.")
-                    ResultCard("VISUAL CONTENT CATEGORIES", storySuggestions?.visualCategories?.joinToString(" • ") ?: "Broad visual categories will appear when recognised labels support them.")
-                    ResultCard("SEARCH KEYWORDS", storySuggestions?.keywords?.joinToString(", ") ?: "Searchable keywords will appear after analysis.")
+                "Overview" -> if (storySuggestions == null) {
+                    ResultCard("STORY AI", "Run analysis to generate editable synopsis, description, genre and keyword drafts from the actual transcript and visual labels.")
+                } else Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                    OutlinedTextField(value = storySuggestions.synopsis, onValueChange = { onStoryDraftChange(storySuggestions.copy(synopsis = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Synopsis") }, minLines = 3)
+                    OutlinedTextField(value = storySuggestions.shortDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(shortDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Short description") }, minLines = 2)
+                    OutlinedTextField(value = storySuggestions.extendedDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(extendedDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Extended description") }, minLines = 4)
+                    OutlinedTextField(value = storySuggestions.genres.joinToString(", "), onValueChange = { onStoryDraftChange(storySuggestions.copy(genres = it.split(",").map(String::trim).filter(String::isNotBlank))) }, modifier = Modifier.fillMaxWidth(), label = { Text("Genres (comma separated)") }, minLines = 1)
+                    OutlinedTextField(value = storySuggestions.keywords.joinToString(", "), onValueChange = { onStoryDraftChange(storySuggestions.copy(keywords = it.split(",").map(String::trim).filter(String::isNotBlank))) }, modifier = Modifier.fillMaxWidth(), label = { Text("Keywords (comma separated)") }, minLines = 2)
+                    ResultCard("VISUAL CONTENT CATEGORIES", storySuggestions.visualCategories.joinToString(" • ").ifBlank { "No broad visual category confidently matched." })
+                    ResultCard("REVIEW NOTE", "These are local draft suggestions, not an LLM-generated final synopsis. Verify names, plot details and context before publishing.")
                     ResultCard("CONTENT SAFETY", "Visual labels and transcript clues are not a reliable safety or age-rating assessment. Review the full video before assigning a rating.")
                 }
                 "Subtitles" -> if (transcription == null) {
