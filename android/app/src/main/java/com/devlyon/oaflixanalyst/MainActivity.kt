@@ -164,6 +164,7 @@ private fun AnalystApp() {
                 when (screen) {
                     Screen.HOME -> HomeScreen(
                         selectedName = if (selectedVideo == null) null else selectedName,
+                        selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
                         onOpenAnalysis = { screen = Screen.ANALYSIS },
                         onOpenResults = { screen = Screen.RESULTS },
@@ -299,6 +300,7 @@ private fun NavItem(icon: String, label: String, selected: Boolean, onClick: () 
 @Composable
 private fun HomeScreen(
     selectedName: String?,
+    selectedModelName: String?,
     onChooseVideo: () -> Unit,
     onOpenAnalysis: () -> Unit,
     onOpenResults: () -> Unit,
@@ -322,7 +324,7 @@ private fun HomeScreen(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Your creative", color = White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 34.sp)
                 Text("intelligence studio.", color = BlueBright, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 34.sp)
-                Text("Prepare every story before it reaches your audience.", color = Muted, fontSize = 14.sp)
+                Text("Private video analysis. Powerful tools. All on your device.", color = Muted, fontSize = 14.sp, lineHeight = 20.sp)
             }
         }
         item {
@@ -345,8 +347,8 @@ private fun HomeScreen(
                         Spacer(Modifier.width(9.dp))
                         Text("VIDEO INTELLIGENCE", color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     }
-                    Text("Turn your video into a production-ready package.", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold, lineHeight = 27.sp)
-                    Text("Subtitles • Story insights • Content guidance • Shorts moments", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+                    Text("Get more from every frame.", color = White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 28.sp)
+                    Text("Generate timestamped subtitles, inspect scene changes and find speech-led clip ideas — privately on this device.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
                     Button(
                         onClick = onChooseVideo,
                         modifier = Modifier.fillMaxWidth().height(54.dp),
@@ -366,17 +368,16 @@ private fun HomeScreen(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FeatureCard("◉", "CONTENT CHECK", "Review warning signals", Modifier.weight(1f))
+                FeatureCard("◉", "PRIVATE WORKSPACE", "Your source video stays on device", Modifier.weight(1f))
                 FeatureCard("▶", "SHORTS FINDER", "Discover standout clips", Modifier.weight(1f))
             }
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("RECENT ANALYSES", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = onOpenResults) { Text("VIEW ALL", color = BlueBright, fontSize = 11.sp) }
+                Text("CURRENT PROJECT", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
             }
             if (selectedName == null) {
-                EmptyCard("No analyses yet", "Your completed video projects will appear here.")
+                EmptyCard("Your workspace is clear", "Choose a video to begin. Your original file is never modified.")
             } else {
                 Row(
                     Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).clickable(onClick = onOpenAnalysis).padding(14.dp),
@@ -388,7 +389,7 @@ private fun HomeScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(selectedName, color = White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("Selected • Ready for analysis", color = Muted, fontSize = 11.sp)
+                        Text("Selected video • Open analysis workspace", color = Muted, fontSize = 11.sp)
                     }
                     Text("›", color = BlueBright, fontSize = 26.sp)
                 }
@@ -402,7 +403,7 @@ private fun HomeScreen(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text("MODEL LIBRARY", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp)
-                    Text("Download and manage offline speech models.", color = Muted, fontSize = 11.sp)
+                    Text(selectedModelName ?: "No model selected • Download to enable speech analysis", color = Muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 StatusPill("OPEN", "↓")
             }
