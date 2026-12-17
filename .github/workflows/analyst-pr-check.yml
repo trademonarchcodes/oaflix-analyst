@@ -1,0 +1,31 @@
+name: OAFLIX Analyst pull request compile check
+
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/analyst-pr-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1
+      - name: Compile debug APK
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
