@@ -82,6 +82,12 @@ object AnalysisJobStore {
     }
 
     @Synchronized
+    fun clear(context: Context) {
+        val target = file(context)
+        if (target.exists()) target.delete()
+    }
+
+    @Synchronized
     fun load(context: Context): AnalysisJobSnapshot? = runCatching {
         val file = file(context)
         if (!file.isFile) return null
