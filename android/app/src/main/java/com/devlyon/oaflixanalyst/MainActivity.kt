@@ -86,6 +86,15 @@ private fun AnalystApp() {
     var analystUpdateDownloadId by remember { mutableStateOf<Long?>(null) }
     var analystUpdateReadyUri by remember { mutableStateOf<Uri?>(null) }
     var analystUpdateMessage by remember { mutableStateOf("Checking for updates…") }
+    fun deferAnalystUpdate() {
+        if (analystUpdateVersion.isNullOrBlank()) return
+        val prefs = context.getSharedPreferences("oaflix_analyst_update_alerts", android.content.Context.MODE_PRIVATE)
+        prefs.edit()
+            .putInt("defer_count", prefs.getInt("defer_count", 0) + 1)
+            .putString("last_deferred_version", analystUpdateVersion)
+            .apply()
+        analystUpdateVersion = null
+    }
     val scope = rememberCoroutineScope()
     var tourComplete by remember { mutableStateOf(context.getSharedPreferences("oaflix_analyst_tour", android.content.Context.MODE_PRIVATE).getBoolean("complete", false)) }
     var tourStep by remember { mutableIntStateOf(0) }
@@ -182,14 +191,22 @@ private fun AnalystApp() {
         if (manifest != null) {
             val versionCode = manifest.optInt("versionCode", -1)
             val apkUrl = manifest.optString("apkUrl", "")
+            val version = manifest.optString("version", "New version")
             val parsed = Uri.parse(apkUrl)
-            if (versionCode > BuildConfig.VERSION_CODE && parsed.scheme == "https" && parsed.host == "github.com" && parsed.path.orEmpty().contains("/releases/download/")) {
-                analystUpdateVersion = manifest.optString("version", "New version")
-                analystUpdateUrl = apkUrl
-                analystUpdateMandatory = manifest.optBoolean("mandatory", false)
-                analystUpdateMessage = if (analystUpdateMandatory) "This release is required. Download and install it to continue using OAFLIX Analyst." else "A new version is available. You can update now or dismiss this reminder."
-            } else {
+            val prefs = context.getSharedPreferences("oaflix_analyst_update_alerts", android.content.Context.MODE_PRIVATE)
+            val deferCount = prefs.getInt("defer_count", 0)
+            val lastDeferredVersion = prefs.getString("last_deferred_version", "").orEmpty()
+            if (versionCode <= BuildConfig.VERSION_CODE) {
+                prefs.edit().putInt("defer_count", 0).putString("last_deferred_version", "").apply()
                 analystUpdateMessage = "OAFLIX Analyst is up to date."
+            } else if (parsed.scheme == "https" && parsed.host == "github.com" && parsed.path.orEmpty().contains("/releases/download/")) {
+                analystUpdateVersion = version
+                analystUpdateUrl = apkUrl
+                val forcedByDeferrals = deferCount >= 3 && lastDeferredVersion.isNotBlank() && lastDeferredVersion != version
+                analystUpdateMandatory = manifest.optBoolean("mandatory", false) || forcedByDeferrals
+                analystUpdateMessage = if (analystUpdateMandatory) "This update is required after repeated postponements or because it was marked mandatory. Download and install it to continue using OAFLIX Analyst." else "A new version is available. You can update now or choose NOT NOW."
+            } else {
+                analystUpdateMessage = "The update manifest did not contain a trusted APK link."
             }
         } else {
             analystUpdateMessage = "Could not check for updates. You can retry from the app update screen."
@@ -474,7 +491,7 @@ private fun AnalystApp() {
         }
         if (analystUpdateVersion != null && tourComplete) {
             AlertDialog(
-                onDismissRequest = { if (!analystUpdateMandatory) analystUpdateVersion = null },
+                onDismissRequest = { if (!analystUpdateMandatory && analystUpdateDownloadId == null) deferAnalystUpdate() },
                 title = { Text(if (analystUpdateMandatory) "OAFLIX Analyst update required" else "OAFLIX Analyst update available", fontWeight = FontWeight.ExtraBold) },
                 text = { Text(analystUpdateMessage + "\n\nInstalled version: ${BuildConfig.VERSION_NAME}\nAvailable version: $analystUpdateVersion", color = Muted, lineHeight = 20.sp) },
                 confirmButton = {
@@ -505,7 +522,7 @@ private fun AnalystApp() {
                     }) { Text(if (analystUpdateReadyUri != null) "INSTALL" else if (analystUpdateDownloadId != null) "DOWNLOADING…" else "DOWNLOAD UPDATE", color = BlueBright, fontWeight = FontWeight.Bold) }
                 },
                 dismissButton = {
-                    if (!analystUpdateMandatory) TextButton(onClick = { analystUpdateVersion = null }) { Text("NOT NOW") }
+                    if (!analystUpdateMandatory && analystUpdateDownloadId == null) TextButton(onClick = { deferAnalystUpdate() }) { Text("NOT NOW") }
                 }
             )
         }
