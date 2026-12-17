@@ -1423,7 +1423,7 @@ private fun ResultsScreen(
                     ResultCard("SUBTITLE EDITOR", "Run speech analysis first. You will be able to correct every caption and its timing before exporting.")
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ResultCard("EDIT SUBTITLES", "Changes here are applied to both SRT and WebVTT exports. Your original video remains unchanged.")
+                        ResultCard("EDIT SUBTITLES", "Changes here are applied to both SRT and WebVTT exports. Your original video remains unchanged. To add these captions to OAFLIX, export WebVTT, then upload the .vtt file in Studio when submitting the matching movie or episode.")
                         editedSegments.forEachIndexed { index, segment ->
                             SubtitleEditorRow(index = index, segment = segment, onChange = { onEditSegment(index, it) })
                         }
