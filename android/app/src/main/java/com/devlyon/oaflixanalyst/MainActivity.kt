@@ -59,6 +59,8 @@ class MainActivity : ComponentActivity() {
 
 private enum class Screen { HOME, ANALYSIS, RESULTS, MODELS }
 
+private data class ClipExportRequest(val startMs: Long, val endMs: Long, val fileName: String)
+
 @Composable
 private fun AnalystApp() {
     var screen by remember { mutableStateOf(Screen.HOME) }
@@ -86,6 +88,40 @@ private fun AnalystApp() {
     var analysisStage by remember { mutableStateOf("Ready") }
     var analysisError by remember { mutableStateOf<String?>(null) }
     val analysisRunner = remember(context) { AnalysisRunner(context) }
+    val clipExporter = remember(context) { VideoClipExporter(context) }
+    var pendingClip by remember { mutableStateOf<ClipExportRequest?>(null) }
+    var clipExportProgress by remember { mutableFloatStateOf(0f) }
+    var clipExportMessage by remember { mutableStateOf<String?>(null) }
+    var clipExportError by remember { mutableStateOf<String?>(null) }
+    var clipExportJob by remember { mutableStateOf<Job?>(null) }
+    val clipExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { destination ->
+        val request = pendingClip
+        pendingClip = null
+        val source = selectedVideo
+        if (destination != null && request != null && source != null && clipExportJob?.isActive != true) {
+            clipExportProgress = 0f
+            clipExportError = null
+            clipExportMessage = "Preparing MP4 clip…"
+            clipExportJob = scope.launch {
+                var output: java.io.File? = null
+                try {
+                    output = clipExporter.export(source, request.startMs, request.endMs) { clipExportProgress = it }
+                    clipExporter.copyTo(output, destination)
+                    output = null
+                    clipExportMessage = "Saved " + request.fileName + " successfully."
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    clipExportMessage = "Clip export cancelled. Your original video is unchanged."
+                    throw cancelled
+                } catch (failure: Exception) {
+                    clipExportError = failure.message ?: "The clip could not be exported."
+                    clipExportMessage = null
+                } finally {
+                    output?.delete()
+                    clipExportJob = null
+                }
+            }
+        }
+    }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
         val segments = editedSegments
         if (uri != null && segments.isNotEmpty()) scope.launch {
@@ -234,6 +270,17 @@ private fun AnalystApp() {
                         onTab = { resultTab = it },
                         hasVideo = selectedVideo != null,
                         selectedName = selectedName,
+                        videoUri = selectedVideo,
+                        durationMs = inspection?.durationMs,
+                        clipExportProgress = clipExportProgress,
+                        clipExportMessage = clipExportMessage,
+                        clipExportError = clipExportError,
+                        isExportingClip = clipExportJob?.isActive == true,
+                        onExportClip = { start, end, name ->
+                            val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "OAFLIX-clip" } + ".mp4"
+                            pendingClip = ClipExportRequest(start, end, safeName)
+                            clipExportLauncher.launch(safeName)
+                        },
                         transcription = transcription,
                         sceneAnalysis = sceneAnalysis,
                         shortsCandidates = shortsCandidates,
@@ -539,6 +586,13 @@ private fun ResultsScreen(
     onTab: (String) -> Unit,
     hasVideo: Boolean,
     selectedName: String,
+    videoUri: Uri?,
+    durationMs: Long?,
+    clipExportProgress: Float,
+    clipExportMessage: String?,
+    clipExportError: String?,
+    isExportingClip: Boolean,
+    onExportClip: (Long, Long, String) -> Unit,
     transcription: TranscriptionResult?,
     sceneAnalysis: SceneAnalysisResult?,
     shortsCandidates: List<ShortsCandidate>,
