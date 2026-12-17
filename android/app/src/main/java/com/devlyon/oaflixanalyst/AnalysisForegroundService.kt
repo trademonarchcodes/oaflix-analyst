@@ -195,7 +195,7 @@ class AnalysisForegroundService : Service() {
                         val completed = previous.copy(
                             status = "completed", stage = "Analysis complete", progress = 1f,
                             transcription = result.transcription, scenes = result.scenes, shorts = result.shortsCandidates,
-                            error = null
+                            visualLabels = result.visualLabels, story = result.story, error = null
                         )
                         AnalysisJobStore.save(this@AnalysisForegroundService, completed)
                         updateNotification("Analysis complete", 100, false)
