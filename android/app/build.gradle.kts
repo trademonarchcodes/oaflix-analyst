@@ -16,8 +16,8 @@ android {
         applicationId = "com.devlyon.oaflixanalyst"
         minSdk = 23
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = (System.getenv("ANALYST_VERSION_CODE") ?: "2").toInt()
+        versionName = System.getenv("ANALYST_VERSION_NAME") ?: "0.1.1"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
     externalNativeBuild {
