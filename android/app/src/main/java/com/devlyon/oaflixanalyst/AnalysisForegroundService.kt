@@ -125,7 +125,22 @@ object AnalysisJobStore {
         val shortsArray = json.optJSONArray("shorts") ?: JSONArray()
         val shorts = (0 until shortsArray.length()).map { index ->
             val item = shortsArray.getJSONObject(index)
-            ShortsCandidate(item.getLong("start"), item.getLong("end"), item.getInt("count"), item.getDouble("coverage").toFloat())
+            ShortsCandidate(item.getLong("start"), item.getLong("end"), item.getInt("count"), item.getDouble("coverage").toFloat(),
+                item.optInt("score", 0), item.optString("reason", "Speech activity"))
+        }
+        val labelArray = json.optJSONArray("visualLabels") ?: JSONArray()
+        val visualLabels = (0 until labelArray.length()).map { index ->
+            val item = labelArray.getJSONObject(index)
+            VisualLabel(item.getString("text"), item.optDouble("confidence").toFloat(), item.optLong("time"))
+        }
+        val storyJson = json.optJSONObject("story")
+        val story = storyJson?.let { value ->
+            fun strings(key: String): List<String> {
+                val array = value.optJSONArray(key) ?: JSONArray()
+                return (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }
+            }
+            StorySuggestions(value.optString("synopsis"), value.optString("shortDescription"),
+                value.optString("extendedDescription"), strings("genres"), strings("keywords"))
         }
         AnalysisJobSnapshot(
             status = json.getString("status"),
@@ -136,7 +151,8 @@ object AnalysisJobStore {
             stage = json.optString("stage", "Ready"),
             progress = json.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
             error = json.optString("error").takeUnless { it == "null" || it.isBlank() },
-            transcription = transcript, scenes = scene, shorts = shorts
+            transcription = transcript, scenes = scene, shorts = shorts,
+            visualLabels = visualLabels, story = story
         )
     }.getOrNull()
 }
