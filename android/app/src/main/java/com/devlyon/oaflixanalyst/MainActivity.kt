@@ -80,6 +80,12 @@ private fun AnalystApp() {
     var inspection by remember { mutableStateOf<VideoInspection?>(null) }
     var inspectionError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    var analystUpdateVersion by remember { mutableStateOf<String?>(null) }
+    var analystUpdateUrl by remember { mutableStateOf<String?>(null) }
+    var analystUpdateMandatory by remember { mutableStateOf(false) }
+    var analystUpdateDownloadId by remember { mutableStateOf<Long?>(null) }
+    var analystUpdateReadyUri by remember { mutableStateOf<Uri?>(null) }
+    var analystUpdateMessage by remember { mutableStateOf("Checking for updates…") }
     val scope = rememberCoroutineScope()
     var tourComplete by remember { mutableStateOf(context.getSharedPreferences("oaflix_analyst_tour", android.content.Context.MODE_PRIVATE).getBoolean("complete", false)) }
     var tourStep by remember { mutableIntStateOf(0) }
@@ -157,6 +163,61 @@ private fun AnalystApp() {
                     ?: throw IOException("The subtitle file could not be created.")
             } }.onSuccess { modelMessage = "WebVTT subtitles exported successfully." }
                 .onFailure { modelError = it.message ?: "Subtitle export failed." }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val manifest = withContext(Dispatchers.IO) {
+            runCatching {
+                val connection = (java.net.URL("https://raw.githubusercontent.com/trademonarchcodes/oaflix-analyst/main/update.json").openConnection() as java.net.HttpURLConnection)
+                connection.connectTimeout = 12000
+                connection.readTimeout = 15000
+                connection.setRequestProperty("Cache-Control", "no-cache")
+                try {
+                    if (connection.responseCode !in 200..299) throw IOException("Update service is unavailable.")
+                    org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                } finally { connection.disconnect() }
+            }.getOrNull()
+        }
+        if (manifest != null) {
+            val versionCode = manifest.optInt("versionCode", -1)
+            val apkUrl = manifest.optString("apkUrl", "")
+            val parsed = Uri.parse(apkUrl)
+            if (versionCode > BuildConfig.VERSION_CODE && parsed.scheme == "https" && parsed.host == "github.com" && parsed.path.orEmpty().contains("/releases/download/")) {
+                analystUpdateVersion = manifest.optString("version", "New version")
+                analystUpdateUrl = apkUrl
+                analystUpdateMandatory = manifest.optBoolean("mandatory", false)
+                analystUpdateMessage = if (analystUpdateMandatory) "This release is required. Download and install it to continue using OAFLIX Analyst." else "A new version is available. You can update now or dismiss this reminder."
+            } else {
+                analystUpdateMessage = "OAFLIX Analyst is up to date."
+            }
+        } else {
+            analystUpdateMessage = "Could not check for updates. You can retry from the app update screen."
+        }
+    }
+
+    LaunchedEffect(analystUpdateDownloadId) {
+        val downloadId = analystUpdateDownloadId ?: return@LaunchedEffect
+        val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+        while (analystUpdateReadyUri == null && analystUpdateDownloadId == downloadId) {
+            val status = withContext(Dispatchers.IO) {
+                manager.query(android.app.DownloadManager.Query().setFilterById(downloadId))?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getInt(cursor.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS)) else -1
+                } ?: -1
+            }
+            when (status) {
+                android.app.DownloadManager.STATUS_SUCCESSFUL -> {
+                    analystUpdateReadyUri = manager.getUriForDownloadedFile(downloadId)
+                    analystUpdateMessage = if (analystUpdateReadyUri != null) "Update downloaded. Tap INSTALL to open Android's installer." else "The update file could not be opened."
+                    break
+                }
+                android.app.DownloadManager.STATUS_FAILED -> {
+                    analystUpdateMessage = "The update download failed. Check your connection and try again."
+                    analystUpdateDownloadId = null
+                    break
+                }
+            }
+            delay(700)
         }
     }
 
@@ -411,6 +472,44 @@ private fun AnalystApp() {
                 }
             }
         }
+        if (analystUpdateVersion != null && tourComplete) {
+            AlertDialog(
+                onDismissRequest = { if (!analystUpdateMandatory) analystUpdateVersion = null },
+                title = { Text(if (analystUpdateMandatory) "OAFLIX Analyst update required" else "OAFLIX Analyst update available", fontWeight = FontWeight.ExtraBold) },
+                text = { Text(analystUpdateMessage + "\n\nInstalled version: ${BuildConfig.VERSION_NAME}\nAvailable version: $analystUpdateVersion", color = Muted, lineHeight = 20.sp) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val readyUri = analystUpdateReadyUri
+                        if (readyUri != null) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}" )).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                analystUpdateMessage = "Allow OAFLIX Analyst to install updates, return here, then tap INSTALL again."
+                            } else {
+                                context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(readyUri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                            }
+                        } else if (analystUpdateDownloadId == null) {
+                            val url = analystUpdateUrl
+                            if (!url.isNullOrBlank()) {
+                                val request = android.app.DownloadManager.Request(Uri.parse(url))
+                                    .setTitle("OAFLIX Analyst update")
+                                    .setDescription("Downloading version $analystUpdateVersion")
+                                    .setMimeType("application/vnd.android.package-archive")
+                                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                    .setAllowedOverMetered(true).setAllowedOverRoaming(false)
+                                    .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "OAFLIX-Analyst-update.apk")
+                                val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+                                analystUpdateDownloadId = manager.enqueue(request)
+                                analystUpdateMessage = "Downloading update. Android will show download progress in notifications."
+                            }
+                        }
+                    }) { Text(if (analystUpdateReadyUri != null) "INSTALL" else if (analystUpdateDownloadId != null) "DOWNLOADING…" else "DOWNLOAD UPDATE", color = BlueBright, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    if (!analystUpdateMandatory) TextButton(onClick = { analystUpdateVersion = null }) { Text("NOT NOW") }
+                }
+            )
+        }
+
         if (!tourComplete) {
             val tourTitles = listOf("WELCOME TO OAFLIX ANALYST", "YOUR FILES STAY UNDER YOUR CONTROL", "NOTIFICATIONS & BACKGROUND ANALYSIS", "EXPORTS & APP UPDATES", "YOU'RE READY")
             val tourBodies = listOf(

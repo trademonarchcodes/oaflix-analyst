@@ -2,6 +2,12 @@ name: OAFLIX Analyst Android build
 
 on:
   workflow_dispatch:
+    inputs:
+      mandatory_update:
+        description: "Mark this Analyst release as mandatory for existing installs"
+        required: true
+        default: false
+        type: boolean
   push:
     branches: [main]
     paths:
@@ -11,7 +17,7 @@ on:
       - ".github/workflows/android-apk.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: oaflix-analyst-android-build
@@ -60,6 +66,9 @@ jobs:
 
       - name: Build debug and signed release APKs
         working-directory: android
+        env:
+          ANALYST_VERSION_CODE: ${{ github.run_number }}
+          ANALYST_VERSION_NAME: 0.1.${{ github.run_number }}
         run: gradle --no-daemon assembleDebug assembleRelease
 
       - name: Verify APKs and release signing certificate
@@ -86,3 +95,40 @@ jobs:
             output-signing-certificate.txt
           if-no-files-found: error
           retention-days: 7
+
+      - name: Publish official Analyst release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: analyst-android-build-${{ github.run_number }}
+          name: OAFLIX Analyst 0.1.${{ github.run_number }}
+          prerelease: false
+          generate_release_notes: true
+          files: output/OAFLIX-Analyst-release.apk
+          body: |
+            Official production-signed OAFLIX Analyst Android release.
+            Preserve the existing signing identity for in-place updates.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish latest Analyst update manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANALYST_BUILD: ${{ github.run_number }}
+          ANALYST_VERSION: 0.1.${{ github.run_number }}
+          ANALYST_MANDATORY: ${{ github.event.inputs.mandatory_update || 'false' }}
+        run: |
+          cat > update.json <<EOF
+          {
+            "version": "${ANALYST_VERSION}",
+            "versionCode": ${ANALYST_BUILD},
+            "mandatory": ${ANALYST_MANDATORY},
+            "apkUrl": "https://github.com/trademonarchcodes/oaflix-analyst/releases/download/analyst-android-build-${ANALYST_BUILD}/OAFLIX-Analyst-release.apk"
+          }
+          EOF
+          CONTENT="$(base64 -w0 update.json)"
+          SHA="$(gh api "repos/trademonarchcodes/oaflix-analyst/contents/update.json" --jq .sha 2>/dev/null || true)"
+          if [ -n "$SHA" ]; then
+            gh api --method PUT "repos/trademonarchcodes/oaflix-analyst/contents/update.json" -f message="Publish Analyst update manifest for build ${ANALYST_BUILD}" -f content="$CONTENT" -f sha="$SHA"
+          else
+            gh api --method PUT "repos/trademonarchcodes/oaflix-analyst/contents/update.json" -f message="Create Analyst update manifest for build ${ANALYST_BUILD}" -f content="$CONTENT"
+          fi
