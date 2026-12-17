@@ -72,8 +72,17 @@ object AnalysisJobStore {
         }
         val candidates = JSONArray()
         snapshot.shorts.forEach { candidates.put(JSONObject().put("start", it.startMs).put("end", it.endMs)
-            .put("count", it.captionCount).put("coverage", it.speechCoverage.toDouble())) }
+            .put("count", it.captionCount).put("coverage", it.speechCoverage.toDouble())
+            .put("score", it.highlightScore).put("reason", it.reason)) }
         json.put("shorts", candidates)
+        val labels = JSONArray()
+        snapshot.visualLabels.forEach { labels.put(JSONObject().put("text", it.text).put("confidence", it.confidence.toDouble()).put("time", it.timestampMs)) }
+        json.put("visualLabels", labels)
+        snapshot.story?.let { story ->
+            json.put("story", JSONObject().put("synopsis", story.synopsis).put("shortDescription", story.shortDescription)
+                .put("extendedDescription", story.extendedDescription).put("genres", JSONArray(story.genres))
+                .put("keywords", JSONArray(story.keywords)))
+        }
 
         val temp = File(target.parentFile, "current.json.tmp")
         temp.writeText(json.toString(), Charsets.UTF_8)
