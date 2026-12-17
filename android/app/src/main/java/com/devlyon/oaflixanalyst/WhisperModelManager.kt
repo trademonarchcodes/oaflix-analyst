@@ -60,6 +60,19 @@ class WhisperModelManager(context: Context) {
         return file.takeIf { it.isFile && it.length() == spec.expectedBytes }
     }
 
+    /** Re-check the full pinned digest immediately before inference, not just the file size. */
+    suspend fun verifiedModelFile(modelId: String): File? = withContext(Dispatchers.IO) {
+        val spec = availableModels.firstOrNull { it.id == modelId } ?: return@withContext null
+        ensureModelRoot()
+        val file = File(modelRoot, spec.fileName)
+        if (!file.isFile || file.length() != spec.expectedBytes) return@withContext null
+        if (!sha256(file).equals(spec.sha256, ignoreCase = true)) {
+            file.delete()
+            throw IOException("The installed model failed its integrity check and was removed. Download it again.")
+        }
+        file
+    }
+
     /** Call only after an explicit user action. A network interruption leaves a resumable .part file. */
     suspend fun download(
         modelId: String,
