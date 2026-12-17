@@ -44,6 +44,19 @@ class WhisperModelManager(context: Context) {
             147_951_465L, "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
             "About 148 MB · higher-capacity multilingual model"
         )
+,
+        ModelSpec(
+            "whisper-small-multilingual", "Whisper Small · Multilingual", "ggml-small.bin",
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
+            487_601_967L, "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+            "About 488 MB · improved recognition quality; needs more memory and storage"
+        ),
+        ModelSpec(
+            "whisper-medium-q5-multilingual", "Whisper Medium Q5 · Multilingual", "ggml-medium-q5_0.bin",
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium-q5_0.bin",
+            539_212_467L, "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
+            "About 539 MB · higher-capacity quantized model; needs substantial memory and storage"
+        )
     )
 
     fun installedModels(): List<InstalledModel> {
