@@ -163,6 +163,7 @@ private fun AnalystApp() {
     var analystUpdateDownloadId by remember { mutableStateOf<Long?>(null) }
     var analystUpdateReadyUri by remember { mutableStateOf<Uri?>(null) }
     var analystUpdateMessage by remember { mutableStateOf("Checking for updates…") }
+    var showUpdateCentre by remember { mutableStateOf(false) }
     fun deferAnalystUpdate() {
         if (analystUpdateVersion.isNullOrBlank()) return
         val prefs = context.getSharedPreferences("oaflix_analyst_update_alerts", android.content.Context.MODE_PRIVATE)
@@ -564,7 +565,7 @@ private fun AnalystApp() {
                         },
                         onBack = { screen = Screen.HOME },
                         onNotifications = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
-                        onUpdates = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/trademonarchcodes/oaflix-analyst/releases")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+                        onUpdates = { showUpdateCentre = true },
                         onOpenModels = { screen = Screen.MODELS }
                     )
                     Screen.MODELS -> ModelLibraryScreen(
@@ -625,40 +626,61 @@ private fun AnalystApp() {
                 }
             }
         }
-        if (analystUpdateVersion != null && tourComplete) {
+        if ((analystUpdateVersion != null && tourComplete) || showUpdateCentre) {
+            val updateAvailable = analystUpdateVersion != null
             AlertDialog(
-                onDismissRequest = { if (!analystUpdateMandatory && analystUpdateDownloadId == null) deferAnalystUpdate() },
-                title = { Text(if (analystUpdateMandatory) "OAFLIX Analyst update required" else "OAFLIX Analyst update available", fontWeight = FontWeight.ExtraBold) },
-                text = { Text(analystUpdateMessage + "\n\nInstalled version: ${BuildConfig.VERSION_NAME}\nAvailable version: $analystUpdateVersion", color = Muted, lineHeight = 20.sp) },
+                onDismissRequest = {
+                    if (!analystUpdateMandatory && analystUpdateDownloadId == null) {
+                        if (updateAvailable) deferAnalystUpdate()
+                        showUpdateCentre = false
+                    }
+                },
+                title = { Text(
+                    if (analystUpdateMandatory) "OAFLIX Analyst update required"
+                    else if (updateAvailable) "OAFLIX Analyst update available"
+                    else "OAFLIX Analyst update centre",
+                    fontWeight = FontWeight.ExtraBold
+                ) },
+                text = { Text(
+                    analystUpdateMessage + "\n\nInstalled version: ${BuildConfig.VERSION_NAME}" +
+                        (analystUpdateVersion?.let { "\nAvailable version: $it" } ?: ""),
+                    color = Muted, lineHeight = 20.sp
+                ) },
                 confirmButton = {
-                    TextButton(onClick = {
-                        val readyUri = analystUpdateReadyUri
-                        if (readyUri != null) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-                                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}" )).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                analystUpdateMessage = "Allow OAFLIX Analyst to install updates, return here, then tap INSTALL again."
-                            } else {
-                                context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(readyUri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    if (updateAvailable) {
+                        TextButton(onClick = {
+                            val readyUri = analystUpdateReadyUri
+                            if (readyUri != null) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                                    context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}" )).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    analystUpdateMessage = "Allow OAFLIX Analyst to install updates, return here, then tap INSTALL again."
+                                } else {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(readyUri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                }
+                            } else if (analystUpdateDownloadId == null) {
+                                val url = analystUpdateUrl
+                                if (!url.isNullOrBlank()) {
+                                    val request = android.app.DownloadManager.Request(Uri.parse(url))
+                                        .setTitle("OAFLIX Analyst update")
+                                        .setDescription("Downloading version $analystUpdateVersion")
+                                        .setMimeType("application/vnd.android.package-archive")
+                                        .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                        .setAllowedOverMetered(true).setAllowedOverRoaming(false)
+                                        .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "OAFLIX-Analyst-update.apk")
+                                    val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+                                    analystUpdateDownloadId = manager.enqueue(request)
+                                    analystUpdateMessage = "Downloading update. Android will show download progress in notifications."
+                                }
                             }
-                        } else if (analystUpdateDownloadId == null) {
-                            val url = analystUpdateUrl
-                            if (!url.isNullOrBlank()) {
-                                val request = android.app.DownloadManager.Request(Uri.parse(url))
-                                    .setTitle("OAFLIX Analyst update")
-                                    .setDescription("Downloading version $analystUpdateVersion")
-                                    .setMimeType("application/vnd.android.package-archive")
-                                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                    .setAllowedOverMetered(true).setAllowedOverRoaming(false)
-                                    .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "OAFLIX-Analyst-update.apk")
-                                val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
-                                analystUpdateDownloadId = manager.enqueue(request)
-                                analystUpdateMessage = "Downloading update. Android will show download progress in notifications."
-                            }
-                        }
-                    }) { Text(if (analystUpdateReadyUri != null) "INSTALL" else if (analystUpdateDownloadId != null) "DOWNLOADING…" else "DOWNLOAD UPDATE", color = BlueBright, fontWeight = FontWeight.Bold) }
+                        }) { Text(if (analystUpdateReadyUri != null) "INSTALL" else if (analystUpdateDownloadId != null) "DOWNLOADING…" else "UPDATE NOW", color = BlueBright, fontWeight = FontWeight.Bold) }
+                    } else {
+                        TextButton(onClick = { showUpdateCentre = false }) { Text("CLOSE", color = BlueBright) }
+                    }
                 },
                 dismissButton = {
-                    if (!analystUpdateMandatory && analystUpdateDownloadId == null) TextButton(onClick = { deferAnalystUpdate() }) { Text("NOT NOW") }
+                    if (updateAvailable && !analystUpdateMandatory && analystUpdateDownloadId == null) {
+                        TextButton(onClick = { deferAnalystUpdate(); showUpdateCentre = false }) { Text("NOT NOW") }
+                    }
                 }
             )
         }
