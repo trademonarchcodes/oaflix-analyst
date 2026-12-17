@@ -578,6 +578,39 @@ private fun AnalystApp() {
                         updateMandatory = analystUpdateMandatory,
                         notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled(),
                         analysisRunning = analysisSnapshot?.status == "running",
+                        updateProgress = analystUpdateProgress,
+                        updateCheckRunning = updateCheckRunning,
+                        updateDownloadActive = analystUpdateDownloadId != null,
+                        updateReady = analystUpdateReadyUri != null,
+                        onCheckUpdates = { updateCheckNonce++; analystUpdateMessage = "Checking for updates…" },
+                        onDownloadUpdate = {
+                            val url = analystUpdateUrl
+                            if (!url.isNullOrBlank() && analystUpdateDownloadId == null) {
+                                analystUpdateProgress = 0f
+                                analystUpdateReadyUri = null
+                                val request = android.app.DownloadManager.Request(Uri.parse(url))
+                                    .setTitle("OAFLIX Analyst update")
+                                    .setDescription("Downloading version " + (analystUpdateVersion ?: "latest"))
+                                    .setMimeType("application/vnd.android.package-archive")
+                                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                    .setAllowedOverMetered(true).setAllowedOverRoaming(false)
+                                    .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "OAFLIX-Analyst-update.apk")
+                                val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+                                analystUpdateDownloadId = manager.enqueue(request)
+                                analystUpdateMessage = "Downloading update…"
+                            }
+                        },
+                        onInstallUpdate = {
+                            val readyUri = analystUpdateReadyUri
+                            if (readyUri != null) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                                    context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    analystUpdateMessage = "Allow Analyst to install updates, return here, then tap INSTALL."
+                                } else {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(readyUri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                }
+                            }
+                        },
                         signedInEmail = authSession?.email.orEmpty(),
                         signedInRole = authSession?.role.orEmpty(),
                         onSignOut = {
@@ -587,7 +620,6 @@ private fun AnalystApp() {
                         },
                         onBack = { screen = Screen.HOME },
                         onNotifications = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
-                        onUpdates = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/trademonarchcodes/oaflix-analyst/releases")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
                         onOpenModels = { screen = Screen.MODELS }
                     )
                     Screen.MODELS -> ModelLibraryScreen(
