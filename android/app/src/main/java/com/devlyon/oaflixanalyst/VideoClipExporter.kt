@@ -10,7 +10,6 @@ import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.ProgressHolder
 import java.io.File
 import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,7 +68,9 @@ class VideoClipExporter(context: Context) {
                 })
                 .build()
 
+            var poller: kotlinx.coroutines.Job? = null
             continuation.invokeOnCancellation {
+                poller?.cancel()
                 runCatching { transformer.cancel() }
                 output.delete()
             }
@@ -82,7 +83,7 @@ class VideoClipExporter(context: Context) {
 
             // Transformer exposes progress snapshots; poll while the export is active.
             val progressHolder = ProgressHolder()
-            val poller = kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
+            poller = kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
                 while (continuation.isActive) {
                     val state = runCatching { transformer.getProgress(progressHolder) }.getOrDefault(0)
                     if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
@@ -91,7 +92,6 @@ class VideoClipExporter(context: Context) {
                     delay(350)
                 }
             }
-            continuation.invokeOnCancellation { poller.cancel() }
         }
     }
 
