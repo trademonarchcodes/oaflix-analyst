@@ -163,6 +163,11 @@ private fun AnalystApp() {
     var analystUpdateDownloadId by remember { mutableStateOf<Long?>(null) }
     var analystUpdateReadyUri by remember { mutableStateOf<Uri?>(null) }
     var analystUpdateMessage by remember { mutableStateOf("Checking for updates…") }
+    var updateCheckNonce by remember { mutableIntStateOf(0) }
+    var updateCheckRunning by remember { mutableStateOf(true) }
+    var analystUpdateProgress by remember { mutableFloatStateOf(0f) }
+    var analystUpdateDownloadedBytes by remember { mutableLongStateOf(0L) }
+    var analystUpdateTotalBytes by remember { mutableLongStateOf(-1L) }
     fun deferAnalystUpdate() {
         if (analystUpdateVersion.isNullOrBlank()) return
         val prefs = context.getSharedPreferences("oaflix_analyst_update_alerts", android.content.Context.MODE_PRIVATE)
@@ -271,7 +276,8 @@ private fun AnalystApp() {
         authChecking = false
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(updateCheckNonce) {
+        updateCheckRunning = true
         val manifest = withContext(Dispatchers.IO) {
             runCatching {
                 val connection = (java.net.URL("https://raw.githubusercontent.com/trademonarchcodes/oaflix-analyst/main/update.json").openConnection() as java.net.HttpURLConnection)
@@ -305,8 +311,9 @@ private fun AnalystApp() {
                 analystUpdateMessage = "The update manifest did not contain a trusted APK link."
             }
         } else {
-            analystUpdateMessage = "Could not check for updates. You can retry from the app update screen."
+            analystUpdateMessage = "Could not check for updates. Tap CHECK AGAIN to retry."
         }
+        updateCheckRunning = false
     }
 
     LaunchedEffect(analystUpdateDownloadId) {
