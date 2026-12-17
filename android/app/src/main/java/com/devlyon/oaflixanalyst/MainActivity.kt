@@ -553,6 +553,7 @@ private fun AnalystApp() {
                         selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
                         isModelInstalled = selectedModelId?.let { it in installedModelIds } == true,
                         isRunning = analysisSnapshot?.status == "running",
+                        isCompleted = analysisSnapshot?.status == "completed",
                         progress = analysisProgress,
                         stage = analysisStage,
                         error = analysisError,
@@ -1135,6 +1136,7 @@ private fun AnalysisScreen(
     selectedModelName: String?,
     isModelInstalled: Boolean,
     isRunning: Boolean,
+    isCompleted: Boolean,
     progress: Float,
     stage: String,
     error: String?,
@@ -1199,10 +1201,25 @@ private fun AnalysisScreen(
         item {
             Text("PROCESSING STAGES", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp)
             Spacer(Modifier.height(8.dp))
+            val activeStep = when {
+                !isRunning -> 0
+                stage.contains("Preparing audio", ignoreCase = true) -> 2
+                stage.contains("Recognising speech", ignoreCase = true) -> 3
+                stage.contains("Detecting visual scene", ignoreCase = true) -> 4
+                stage.contains("Recognising objects", ignoreCase = true) -> 5
+                stage.contains("Generating Shorts", ignoreCase = true) -> 6
+                progress >= 0.98f -> 6
+                progress >= 0.80f -> 5
+                progress >= 0.70f -> 4
+                progress >= 0.25f -> 3
+                else -> 2
+            }
             StageRow("01", "Video inspection", "Resolution, duration and orientation", if (inspection != null) "DONE" else "WAITING")
-            StageRow("02", "Audio & subtitles", "Speech recognition and timestamps", if (hasTranscript) "DONE" else if (isRunning) "RUNNING" else "WAITING")
-            StageRow("03", "Scene changes", "Visual transition timestamps", if (sceneAnalysis != null) "DONE" else "WAITING")
-            StageRow("04", "Shorts candidates", "Speech-activity intervals for review", if (shortsCandidates.isNotEmpty()) "DONE" else "WAITING")
+            StageRow("02", "Audio preparation", "Extracting the audio track for offline processing", if (isCompleted || activeStep > 2) "DONE" else if (activeStep == 2) "RUNNING" else "WAITING")
+            StageRow("03", "Speech recognition", "Transcribing dialogue and creating timestamps", if (isCompleted || activeStep > 3) "DONE" else if (activeStep == 3) "RUNNING" else "WAITING")
+            StageRow("04", "Scene change detection", "Scanning frames for visual transitions", if (isCompleted || activeStep > 4) "DONE" else if (activeStep == 4) "RUNNING" else "WAITING")
+            StageRow("05", "Visual content recognition", "Recognising objects and visual categories on device", if (isCompleted || activeStep > 5) "DONE" else if (activeStep == 5) "RUNNING" else "WAITING")
+            StageRow("06", "Shorts & story generation", "Building clip candidates and story suggestions", if (isCompleted) "DONE" else if (activeStep == 6) "RUNNING" else "WAITING")
         }
         item {
             Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(15.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1607,7 +1624,20 @@ private fun StageRow(number: String, title: String, detail: String, status: Stri
             Text(title, color = White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Text(detail, color = Muted, fontSize = 10.sp)
         }
-        Text(status, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+        when (status) {
+            "DONE" -> Box(
+                Modifier.size(25.dp).background(Color(0xFF123D2B), CircleShape),
+                contentAlignment = Alignment.Center
+            ) { Text("✓", color = Color(0xFF35D07F), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold) }
+            "RUNNING" -> CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                color = Color(0xFFFFC247),
+                strokeWidth = 2.5.dp
+            )
+            else -> Box(
+                Modifier.size(9.dp).background(Color(0xFF526176), CircleShape)
+            )
+        }
     }
     HorizontalDivider(color = Line, thickness = 0.7.dp)
 }
