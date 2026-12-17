@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.Presentation
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
@@ -29,6 +32,7 @@ class VideoClipExporter(context: Context) {
         source: Uri,
         startMs: Long,
         endMs: Long,
+        cropToVertical: Boolean = false,
         onProgress: (Float) -> Unit = {}
     ): File = withContext(Dispatchers.Main.immediate) {
         require(startMs >= 0L && endMs > startMs) { "Choose a valid clip range." }
@@ -43,6 +47,14 @@ class VideoClipExporter(context: Context) {
                     .build()
             )
             .build()
+        val editedItem = if (cropToVertical) {
+            val crop = Presentation.createForWidthAndHeight(
+                1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            )
+            EditedMediaItem.Builder(mediaItem).setEffects(Effects(emptyList(), listOf(crop))).build()
+        } else {
+            EditedMediaItem.Builder(mediaItem).build()
+        }
         suspendCancellableCoroutine { continuation ->
             val transformer = Transformer.Builder(appContext)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -75,7 +87,7 @@ class VideoClipExporter(context: Context) {
                 output.delete()
             }
             try {
-                transformer.start(mediaItem, output.absolutePath)
+                transformer.start(editedItem, output.absolutePath)
             } catch (failure: Exception) {
                 output.delete()
                 if (continuation.isActive) continuation.resumeWithException(failure)
