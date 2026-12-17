@@ -152,6 +152,11 @@ private fun AnalystApp() {
     var inspection by remember { mutableStateOf<VideoInspection?>(null) }
     var inspectionError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val authPrefs = remember(context) { context.getSharedPreferences("oaflix_analyst_session", android.content.Context.MODE_PRIVATE) }
+    var authSession by remember { mutableStateOf<AnalystAuthSession?>(null) }
+    var authChecking by remember { mutableStateOf(true) }
+    var authMessage by remember { mutableStateOf<String?>(null) }
+    var authBusy by remember { mutableStateOf(false) }
     var analystUpdateVersion by remember { mutableStateOf<String?>(null) }
     var analystUpdateUrl by remember { mutableStateOf<String?>(null) }
     var analystUpdateMandatory by remember { mutableStateOf(false) }
@@ -245,6 +250,23 @@ private fun AnalystApp() {
             } }.onSuccess { modelMessage = "WebVTT subtitles exported successfully." }
                 .onFailure { modelError = it.message ?: "Subtitle export failed." }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        val savedAccess = authPrefs.getString("access", "").orEmpty()
+        val savedRefresh = authPrefs.getString("refresh", "").orEmpty()
+        val savedEmail = authPrefs.getString("email", "").orEmpty()
+        if (savedAccess.isNotBlank()) {
+            val restored = withContext(Dispatchers.IO) { runCatching { AnalystAuth.restore(savedAccess, savedRefresh, savedEmail) } }
+            restored.onSuccess { session ->
+                authSession = session
+                authPrefs.edit().putString("access", session.accessToken).putString("refresh", session.refreshToken).putString("email", session.email).apply()
+            }.onFailure {
+                authPrefs.edit().clear().apply()
+                authMessage = "Please sign in with your OAFLIX creator or administrator account."
+            }
+        }
+        authChecking = false
     }
 
     LaunchedEffect(Unit) {
@@ -407,6 +429,29 @@ private fun AnalystApp() {
             onSurface = White
         )
     ) {
+        if (authChecking) {
+            Box(Modifier.fillMaxSize().background(Night), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    CircularProgressIndicator(color = BlueBright)
+                    Text("VERIFYING OAFLIX ACCOUNT", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        } else if (authSession == null) {
+            AnalystLoginScreen(message = authMessage, busy = authBusy, onSignIn = { email, password ->
+                if (!authBusy) {
+                    authBusy = true
+                    authMessage = null
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { runCatching { AnalystAuth.signIn(email.trim(), password) } }
+                        result.onSuccess { session ->
+                            authSession = session
+                            authPrefs.edit().putString("access", session.accessToken).putString("refresh", session.refreshToken).putString("email", session.email).apply()
+                        }.onFailure { authMessage = it.message ?: "Unable to sign in. Please try again." }
+                        authBusy = false
+                    }
+                }
+            })
+        } else {
         Scaffold(
             containerColor = Night,
             bottomBar = {
@@ -510,6 +555,13 @@ private fun AnalystApp() {
                         updateMandatory = analystUpdateMandatory,
                         notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled(),
                         analysisRunning = analysisSnapshot?.status == "running",
+                        signedInEmail = authSession?.email.orEmpty(),
+                        signedInRole = authSession?.role.orEmpty(),
+                        onSignOut = {
+                            authPrefs.edit().clear().apply()
+                            authSession = null
+                            screen = Screen.HOME
+                        },
                         onBack = { screen = Screen.HOME },
                         onNotifications = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
                         onUpdates = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/trademonarchcodes/oaflix-analyst/releases")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
@@ -674,6 +726,48 @@ private fun AnalystApp() {
                 }
             )
         }
+        }
+    }
+}
+
+@Composable
+private fun AnalystLoginScreen(message: String?, busy: Boolean, onSignIn: (String, String) -> Unit) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxSize().background(Night).padding(horizontal = 26.dp, vertical = 30.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("OAFLIX", color = BlueBright, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+        Text("ANALYST", color = White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(18.dp))
+        Text("Sign in with your OAFLIX creator or administrator account.", color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
+        Spacer(Modifier.height(28.dp))
+        OutlinedTextField(
+            value = email, onValueChange = { email = it }, modifier = Modifier.fillMaxWidth(),
+            label = { Text("Email address") }, singleLine = true, enabled = !busy,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email)
+        )
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = password, onValueChange = { password = it }, modifier = Modifier.fillMaxWidth(),
+            label = { Text("Password") }, singleLine = true, enabled = !busy,
+            visualTransformation = if (passwordVisible) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            trailingIcon = { TextButton(onClick = { passwordVisible = !passwordVisible }, enabled = !busy) { Text(if (passwordVisible) "HIDE" else "SHOW", color = BlueBright, fontSize = 10.sp) } },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)
+        )
+        if (!message.isNullOrBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text(message, color = Color(0xFFFF8A8A), fontSize = 12.sp, lineHeight = 18.sp)
+        }
+        Spacer(Modifier.height(20.dp))
+        Button(onClick = { onSignIn(email, password) }, modifier = Modifier.fillMaxWidth().height(54.dp), enabled = !busy && email.isNotBlank() && password.isNotBlank()) {
+            if (busy) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = White, strokeWidth = 2.dp)
+            else Text("SIGN IN SECURELY", fontWeight = FontWeight.ExtraBold)
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("INVITE-ONLY ACCESS · USE YOUR EXISTING OAFLIX STUDIO LOGIN", color = Muted, fontSize = 10.sp, lineHeight = 16.sp)
     }
 }
 
