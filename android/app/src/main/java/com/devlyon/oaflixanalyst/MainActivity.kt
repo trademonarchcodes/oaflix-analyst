@@ -307,7 +307,7 @@ private fun AnalystApp() {
             } else if (parsed.scheme == "https" && parsed.host == "github.com" && parsed.path.orEmpty().contains("/releases/download/")) {
                 analystUpdateVersion = version
                 analystUpdateUrl = apkUrl
-                val forcedByDeferrals = deferCount >= 3 && lastDeferredVersion.isNotBlank() && lastDeferredVersion != version
+                val forcedByDeferrals = AnalystUpdateDeferralPolicy.requiresMandatoryUpdate(deferCount, lastDeferredVersion, version)
                 analystUpdateMandatory = manifest.optBoolean("mandatory", false) || forcedByDeferrals
                 analystUpdateMessage = if (analystUpdateMandatory) "This update is required after repeated postponements or because it was marked mandatory. Download and install it to continue using OAFLIX Analyst." else "A new version is available. You can update now or choose NOT NOW."
             } else {
