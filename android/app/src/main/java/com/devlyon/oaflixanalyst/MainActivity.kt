@@ -34,6 +34,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -183,7 +185,7 @@ private fun AnalystApp() {
     var notificationPermissionDenied by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notificationPermissionDenied = !granted
-        if (granted) tourStep = 3
+        if (granted) { tourStep = 3; screen = Screen.RESULTS }
     }
     val modelManager = remember(context) { WhisperModelManager(context) }
     var installedModelIds by remember { mutableStateOf(emptySet<String>()) }
@@ -728,67 +730,68 @@ private fun AnalystApp() {
         }
 
         if (!tourComplete) {
-            val tourTitles = listOf("WELCOME TO OAFLIX ANALYST", "YOUR FILES STAY UNDER YOUR CONTROL", "NOTIFICATIONS & BACKGROUND ANALYSIS", "EXPORTS & APP UPDATES", "YOU'RE READY")
-            val tourBodies = listOf(
-                "This guided setup is required before entering Analyst. It introduces the workspace and the permissions Android controls.",
-                "When you choose a video, Android opens its secure document picker. You select the exact video Analyst may read. Analyst does not need broad access to your photos, videos or storage.",
-                "Analyst uses a foreground notification while long video analysis runs in the background. Allow notifications so you can see progress and completion. This permission is required to finish setup on Android 13 and newer.",
-                "When you export a subtitle or clip, Android asks you where to save it. Update installation is a separate Android approval and will only be requested when you choose to install an update.",
-                "Your original video is not modified. Analysis runs on this device, and you can revisit Permissions & App Guide from the Home screen."
+            val tourTitles = listOf("YOUR ANALYST WORKSPACE", "SELECT A VIDEO", "BACKGROUND ANALYSIS ALERTS", "REVIEW YOUR RESULTS", "APP CONTROLS")
+            val tourTasks = listOf(
+                "HOME · Start here. Explore the dashboard and the video-selection action. This guide stays visible while you use the app.",
+                "ANALYSIS · Open the Analysis tab, choose a video with SELECT VIDEO, and inspect the file details. You do not need to start an analysis yet.",
+                "HOME · Return to Home. Enable notifications so progress and completion alerts can appear while analysis runs.",
+                "RESULTS · Open Results and explore where transcripts, subtitles, scene findings and exported clips appear after a job.",
+                "SETTINGS · Review model, storage and app settings. Finish setup here when you are comfortable."
             )
-            AlertDialog(
-                onDismissRequest = { },
-                title = { Text(tourTitles[tourStep], fontWeight = FontWeight.ExtraBold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("STEP ${tourStep + 1} OF ${tourTitles.size}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Text(tourBodies[tourStep], color = Muted, lineHeight = 20.sp)
+            val targetScreens = listOf(Screen.HOME, Screen.ANALYSIS, Screen.HOME, Screen.RESULTS, Screen.SETTINGS)
+            Popup(
+                alignment = Alignment.BottomCenter,
+                properties = PopupProperties(focusable = false)
+            ) {
+                Card(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    border = BorderStroke(1.dp, Blue)
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Text("REQUIRED PRACTICAL TOUR  ·  STEP ${tourStep + 1}/${tourTitles.size}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(tourTitles[tourStep], color = White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(tourTasks[tourStep], color = Muted, lineHeight = 19.sp)
+                        Text("Try the real controls behind this guide. Your original video is never changed by this walkthrough.", color = BlueBright, fontSize = 11.sp)
                         if (tourStep == 2 && notificationPermissionDenied) {
-                            Text("Notifications are still disabled. Enable them in Android settings, then return and tap CHECK AGAIN.", color = Color(0xFFFFC66D), fontSize = 12.sp)
+                            Text("Notifications are still disabled. Enable them in Android settings, return here, then tap CHECK AGAIN.", color = Color(0xFFFFC66D), fontSize = 12.sp)
                         }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        when (tourStep) {
-                            2 -> {
-                                if (Build.VERSION.SDK_INT < 33 ||
-                                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                                    tourStep = 3
-                                    notificationPermissionDenied = false
-                                } else if (!notificationPermissionDenied) {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            if (tourStep == 2 && Build.VERSION.SDK_INT >= 33 &&
+                                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                                TextButton(onClick = {
+                                    if (notificationPermissionDenied) {
+                                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                                    } else notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }) { Text(if (notificationPermissionDenied) "OPEN SETTINGS" else "ALLOW NOTIFICATIONS", color = BlueBright) }
+                            }
+                            TextButton(onClick = {
+                                when (tourStep) {
+                                    2 -> {
+                                        if (Build.VERSION.SDK_INT < 33 ||
+                                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                                            tourStep = 3
+                                            screen = Screen.RESULTS
+                                            notificationPermissionDenied = false
+                                        } else {
+                                            notificationPermissionDenied = true
+                                        }
+                                    }
+                                    tourTitles.lastIndex -> {
+                                        context.getSharedPreferences("oaflix_analyst_tour", android.content.Context.MODE_PRIVATE)
+                                            .edit().putBoolean("complete", true).apply()
+                                        tourComplete = true
+                                    }
+                                    else -> {
+                                        tourStep++
+                                        screen = targetScreens[tourStep]
+                                    }
                                 }
-                            }
-                            tourTitles.lastIndex -> {
-                                context.getSharedPreferences("oaflix_analyst_tour", android.content.Context.MODE_PRIVATE)
-                                    .edit().putBoolean("complete", true).apply()
-                                tourComplete = true
-                            }
-                            else -> tourStep++
+                            }) { Text(if (tourStep == tourTitles.lastIndex) "FINISH SETUP" else if (tourStep == 2) "CHECK & CONTINUE" else "NEXT SCREEN", color = BlueBright, fontWeight = FontWeight.Bold) }
                         }
-                    }) {
-                        Text(when {
-                            tourStep == 2 && Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && !notificationPermissionDenied -> "ALLOW NOTIFICATIONS"
-                            tourStep == 2 && notificationPermissionDenied -> "OPEN SETTINGS / CHECK AGAIN"
-                            tourStep == tourTitles.lastIndex -> "FINISH SETUP"
-                            else -> "CONTINUE"
-                        }, color = BlueBright, fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    if (tourStep == 2 && Build.VERSION.SDK_INT >= 33 && notificationPermissionDenied) {
-                        TextButton(onClick = {
-                            if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                                tourStep = 3
-                                notificationPermissionDenied = false
-                            }
-                        }) { Text("I'VE ENABLED IT") }
                     }
                 }
-            )
+            }
         }
         }
     }
