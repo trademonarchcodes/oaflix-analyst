@@ -21,7 +21,8 @@ data class StorySuggestions(
     val shortDescription: String,
     val extendedDescription: String,
     val genres: List<String>,
-    val keywords: List<String>
+    val keywords: List<String>,
+    val visualCategories: List<String> = emptyList()
 )
 
 /** Samples frames in memory and applies ML Kit's on-device image labeller. */
@@ -101,6 +102,17 @@ object StorySuggestionEngine {
         val keywords = (words.filter { it.length >= 4 }.groupingBy { it }.eachCount().entries
             .sortedByDescending { it.value }.take(12).map { it.key } + labelNames.take(8).map { it.lowercase() })
             .distinct().take(18)
-        return StorySuggestions(synopsis, description, extended, genres, keywords)
+        val categoryRules = linkedMapOf(
+            "People" to listOf("person", "people", "face", "human", "crowd"),
+            "Animals" to listOf("animal", "dog", "cat", "bird", "horse", "wildlife"),
+            "Food" to listOf("food", "fruit", "vegetable", "meal", "cooking"),
+            "Sports" to listOf("sport", "football", "soccer", "basketball", "athlete"),
+            "Vehicles" to listOf("car", "vehicle", "truck", "motorcycle", "airplane"),
+            "Nature" to listOf("nature", "tree", "plant", "flower", "forest", "mountain", "water"),
+            "Places" to listOf("building", "city", "street", "house", "indoor", "outdoor"),
+            "Music & Performance" to listOf("music", "musical", "instrument", "dance", "stage")
+        )
+        val categories = categoryRules.filterValues { terms -> labelNames.any { label -> terms.any { it.equals(label, true) || label.contains(it, true) } } }.keys.toList()
+        return StorySuggestions(synopsis, description, extended, genres, keywords, categories)
     }
 }
