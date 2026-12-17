@@ -36,7 +36,9 @@ data class AnalysisJobSnapshot(
     val error: String? = null,
     val transcription: TranscriptionResult? = null,
     val scenes: SceneAnalysisResult? = null,
-    val shorts: List<ShortsCandidate> = emptyList()
+    val shorts: List<ShortsCandidate> = emptyList(),
+    val visualLabels: List<VisualLabel> = emptyList(),
+    val story: StorySuggestions? = null
 )
 
 object AnalysisJobStore {
