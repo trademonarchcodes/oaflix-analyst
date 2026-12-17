@@ -85,6 +85,7 @@ private fun AnalystApp() {
     var sceneAnalysis by remember { mutableStateOf<SceneAnalysisResult?>(null) }
     var shortsCandidates by remember { mutableStateOf<List<ShortsCandidate>>(emptyList()) }
     var analysisSnapshot by remember { mutableStateOf<AnalysisJobSnapshot?>(null) }
+    var restoredSourceUri by remember { mutableStateOf<String?>(null) }
     var analysisProgress by remember { mutableFloatStateOf(0f) }
     var analysisStage by remember { mutableStateOf("Ready") }
     var analysisError by remember { mutableStateOf<String?>(null) }
@@ -156,16 +157,19 @@ private fun AnalystApp() {
             analysisProgress = snapshot.progress
             analysisStage = snapshot.stage
             analysisError = snapshot.error
-            if (snapshot.sourceUri.isNotBlank()) {
+            if (snapshot.sourceUri.isNotBlank() && restoredSourceUri != snapshot.sourceUri) {
+                restoredSourceUri = snapshot.sourceUri
                 selectedVideo = runCatching { Uri.parse(snapshot.sourceUri) }.getOrNull()
                 selectedName = snapshot.sourceName
                 if (snapshot.modelId.isNotBlank()) selectedModelId = snapshot.modelId
                 if (selectedVideo != null) {
+                    val sourceToInspect = selectedVideo!!
                     scope.launch {
                         val inspected = withContext(Dispatchers.IO) {
-                            runCatching { VideoInspector.inspect(context, selectedVideo!!) }
+                            runCatching { VideoInspector.inspect(context, sourceToInspect) }
                         }
                         inspected.onSuccess { inspection = it }
+                            .onFailure { inspectionError = it.message ?: "Saved video details could not be restored." }
                     }
                 }
             }
@@ -175,16 +179,20 @@ private fun AnalystApp() {
             }
             snapshot.scenes?.let { sceneAnalysis = it }
             if (snapshot.shorts.isNotEmpty()) shortsCandidates = snapshot.shorts
-            if (snapshot.status == "completed") screen = Screen.RESULTS
-            else if (snapshot.status == "running") screen = Screen.ANALYSIS
         }
-        AnalysisJobStore.load(context)?.let { applySnapshot(it) }
+        AnalysisJobStore.load(context)?.let { initial ->
+            applySnapshot(initial)
+            if (initial.status == "running") screen = Screen.ANALYSIS
+            else if (initial.status == "completed") screen = Screen.RESULTS
+        }
         while (true) {
             delay(700)
             AnalysisJobStore.load(context)?.let { snapshot ->
                 if (snapshot.status == "running" || snapshot.status == "completed" ||
                     snapshot.status == "failed" || snapshot.status == "cancelled") {
+                    val wasCompleted = analysisSnapshot?.status == "completed"
                     applySnapshot(snapshot)
+                    if (snapshot.status == "completed" && !wasCompleted) screen = Screen.RESULTS
                 }
             }
         }
@@ -198,6 +206,9 @@ private fun AnalystApp() {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            AnalysisJobStore.clear(context)
+            analysisSnapshot = null
+            restoredSourceUri = null
             selectedVideo = uri
             selectedName = uri.lastPathSegment?.substringAfterLast('/')?.take(48) ?: "Selected video"
             inspection = null
