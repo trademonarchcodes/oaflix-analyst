@@ -620,6 +620,17 @@ private fun ResultsScreen(
             }
         }
         item {
+            if (clipExportMessage != null || clipExportError != null || isExportingClip) {
+                Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(clipExportError ?: clipExportMessage ?: "Exporting MP4…", color = if (clipExportError != null) Color(0xFFFF9B9B) else BlueBright, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    if (isExportingClip) {
+                        LinearProgressIndicator(progress = { clipExportProgress }, modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
+                        Text("Rendering clip: " + (clipExportProgress * 100).toInt() + "%", color = Muted, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+        item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 tabs.forEach { item ->
                     val active = item == tab
@@ -664,11 +675,17 @@ private fun ResultsScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ResultCard("VISUAL TRANSITIONS", "${sceneAnalysis.changes.size} transition candidates • ${sceneAnalysis.sampledFrames} frames sampled • ${sceneAnalysis.samplingIntervalMs / 1000}s sampling interval")
                         sceneAnalysis.changes.take(100).forEachIndexed { index, change ->
-                            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(10.dp)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("${index + 1}", color = BlueBright, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(formatSubtitleTime(change.timestampMs), color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    Text("Visual difference ${(change.visualDifference * 100).toInt()}%", color = Muted, fontSize = 10.sp)
+                            val clipEnd = sceneAnalysis.changes.getOrNull(index + 1)?.timestampMs ?: durationMs ?: 0L
+                            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(10.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${index + 1}", color = BlueBright, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text("${formatSubtitleTime(change.timestampMs)} – ${formatSubtitleTime(clipEnd)}", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text("Visual difference ${(change.visualDifference * 100).toInt()}%", color = Muted, fontSize = 10.sp)
+                                    }
+                                }
+                                Button(onClick = { onExportClip(change.timestampMs, clipEnd, "OAFLIX-scene-${index + 1}") }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && clipEnd > change.timestampMs && !isExportingClip) {
+                                    Text("EXPORT SCENE MP4", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -685,6 +702,9 @@ private fun ResultsScreen(
                                 Text("CANDIDATE ${index + 1}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                                 Text("${formatSubtitleTime(candidate.startMs)} – ${formatSubtitleTime(candidate.endMs)}", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 Text("${candidate.captionCount} caption segments • ${(candidate.speechCoverage * 100).toInt()}% estimated speech coverage", color = Muted, fontSize = 10.sp)
+                                Button(onClick = { onExportClip(candidate.startMs, candidate.endMs, "OAFLIX-short-${index + 1}") }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && !isExportingClip) {
+                                    Text("EXPORT SHORT MP4", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                         Text("These are speech-based intervals only, not AI judgements of whether a moment is engaging or suitable as a Short.", color = Muted, fontSize = 11.sp)
