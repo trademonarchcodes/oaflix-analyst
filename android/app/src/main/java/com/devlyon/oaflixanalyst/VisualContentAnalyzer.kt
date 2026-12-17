@@ -141,8 +141,8 @@ object StorySuggestionEngine {
         val synopsis = "Synopsis not generated: the offline draft cannot reliably understand the video's story. Generate an AI synopsis from the transcript and scene context, then review it before publishing."
         val extended = buildString {
             append("AI-generated story summary is not available in this offline draft.")
-            if (speech.isNotEmpty()) append("\\n\\nA transcript is available for story analysis; it should be summarized in context rather than copied as a synopsis.")
-            append("\\n\\nAutomated content advisories are possible indicators, not a confirmed age rating. Review the full video.")
+            if (speech.isNotEmpty()) append("\n\nA transcript is available for story analysis; it should be summarized in context rather than copied as a synopsis.")
+            append("\n\nAutomated content advisories are possible indicators, not a confirmed age rating. Review the full video.")
         }
         return StorySuggestions(synopsis, shortDescription, extended, genres, keywords, categories)
     }
