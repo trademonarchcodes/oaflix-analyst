@@ -124,7 +124,9 @@ data class ShortsCandidate(
     val startMs: Long,
     val endMs: Long,
     val captionCount: Int,
-    val speechCoverage: Float
+    val speechCoverage: Float,
+    val highlightScore: Int = 0,
+    val reason: String = "Speech activity"
 )
 
 object ShortsCandidateSuggester {
@@ -142,13 +144,27 @@ object ShortsCandidateSuggester {
         var end = ordered.first().endMs
         var count = 1
         var coveredMs = (end - start).coerceAtLeast(0L)
+        var candidateText = mutableListOf(ordered.first().text)
 
         fun addCandidate() {
             val duration = end - start
             if (duration in minDurationMs..maxDurationMs) {
+                val text = candidateText.joinToString(" ").lowercase()
+                val energeticTerms = listOf("wow", "amazing", "never", "secret", "love", "hate", "shocking", "finally", "why", "how", "best", "worst", "must", "truth", "surprise", "sorry", "yes", "no")
+                val energy = energeticTerms.count { Regex("\\b" + Regex.escape(it) + "\\b").containsMatchIn(text) }
+                val punctuation = candidateText.sumOf { line -> line.count { it == '!' || it == '?' } }
+                val density = (count.toFloat() / (duration / 10_000f).coerceAtLeast(1f)).toInt()
+                val score = (coveredMs.toFloat() / duration.toFloat() * 45f).toInt() + (energy * 5) + (punctuation * 3).coerceAtMost(15) + density.coerceAtMost(15)
+                val reason = when {
+                    energy >= 2 -> "Strong phrases detected"
+                    punctuation >= 2 -> "Questions or emphatic dialogue"
+                    density >= 5 -> "Dense dialogue segment"
+                    else -> "Continuous speech segment"
+                }
                 candidates += ShortsCandidate(
                     start, end, count,
-                    (coveredMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                    (coveredMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f),
+                    score.coerceIn(0, 100), reason
                 )
             }
         }
@@ -162,15 +178,17 @@ object ShortsCandidateSuggester {
                 end = segment.endMs
                 count = 1
                 coveredMs = (end - start).coerceAtLeast(0L)
+                candidateText = mutableListOf(segment.text)
             } else {
                 coveredMs += (segment.endMs - max(segment.startMs, end)).coerceAtLeast(0L)
                 end = proposedEnd
                 count++
+                candidateText += segment.text
             }
         }
         addCandidate()
         return candidates
-            .sortedWith(compareByDescending<ShortsCandidate> { it.speechCoverage }.thenByDescending { it.captionCount })
+            .sortedWith(compareByDescending<ShortsCandidate> { it.highlightScore }.thenByDescending { it.speechCoverage }.thenByDescending { it.captionCount })
             .take(maxCandidates)
             .sortedBy { it.startMs }
     }

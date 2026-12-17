@@ -12,7 +12,9 @@ import kotlin.coroutines.coroutineContext
 data class VideoAnalysisResult(
     val transcription: TranscriptionResult,
     val scenes: SceneAnalysisResult,
-    val shortsCandidates: List<ShortsCandidate>
+    val shortsCandidates: List<ShortsCandidate>,
+    val visualLabels: List<VisualLabel>,
+    val story: StorySuggestions
 )
 
 /**
@@ -25,6 +27,7 @@ class AnalysisRunner(context: Context) {
     private val models = WhisperModelManager(appContext)
     private val recognizer = WhisperCppRecognizer()
     private val sceneAnalyzer = SceneChangeAnalyzer(appContext)
+    private val visualAnalyzer = VisualContentAnalyzer(appContext)
 
     suspend fun analyse(
         source: Uri,
@@ -50,11 +53,17 @@ class AnalysisRunner(context: Context) {
             coroutineContext.ensureActive()
             onStage("Detecting visual scene changes")
             val scenes = sceneAnalyzer.analyse(source, durationMs) { progress ->
-                onProgress(0.70f + progress.coerceIn(0f, 1f) * 0.30f)
+                onProgress(0.70f + progress.coerceIn(0f, 1f) * 0.10f)
+            }
+            coroutineContext.ensureActive()
+            onStage("Recognising objects and visual content on device")
+            val labels = visualAnalyzer.analyse(source, durationMs) { progress ->
+                onProgress(0.80f + progress.coerceIn(0f, 1f) * 0.18f)
             }
             val shorts = ShortsCandidateSuggester.suggest(transcript.segments)
+            val story = StorySuggestionEngine.suggest(transcript, labels)
             onProgress(1f)
-            VideoAnalysisResult(transcript, scenes, shorts)
+            VideoAnalysisResult(transcript, scenes, shorts, labels, story)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } finally {
@@ -62,3 +71,5 @@ class AnalysisRunner(context: Context) {
         }
     }
 }
+
+// Keep the rebased Analyst visual-analysis changes covered by pull-request compilation.
