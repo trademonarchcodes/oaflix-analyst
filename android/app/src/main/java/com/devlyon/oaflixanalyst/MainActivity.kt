@@ -184,10 +184,11 @@ private fun AnalystApp() {
         analystUpdateVersion = null
     }
     val scope = rememberCoroutineScope()
+    @Suppress("DEPRECATION")
     val playStoreInstalled = remember(context) {
         runCatching {
             if (Build.VERSION.SDK_INT >= 30) context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName == "com.android.vending"
-            else @Suppress("DEPRECATION") context.packageManager.getInstallerPackageName(context.packageName) == "com.android.vending"
+            else context.packageManager.getInstallerPackageName(context.packageName) == "com.android.vending"
         }.getOrDefault(false)
     }
     val playUpdateManager = remember(context) { AppUpdateManagerFactory.create(context) }
