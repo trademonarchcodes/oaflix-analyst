@@ -1,6 +1,6 @@
 {
-  "version": "0.1.60",
-  "versionCode": 60,
+  "version": "0.1.63",
+  "versionCode": 63,
   "mandatory": false,
-  "apkUrl": "https://github.com/trademonarchcodes/oaflix-analyst/releases/download/analyst-android-build-60/OAFLIX-Analyst-release.apk"
+  "apkUrl": "https://github.com/trademonarchcodes/oaflix-analyst/releases/download/analyst-android-build-63/OAFLIX-Analyst-release.apk"
 }
