@@ -257,7 +257,9 @@ class AnalysisForegroundService : Service() {
     }
 
     private fun stopForegroundCompat() {
-        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE) else @Suppress("DEPRECATION") stopForeground(true)
+        // Detach the completed/cancelled notification so the result remains visible after the service stops.
+        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_DETACH)
+        else @Suppress("DEPRECATION") stopForeground(false)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
