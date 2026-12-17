@@ -1,6 +1,9 @@
 package com.devlyon.oaflixanalyst
 
 import android.content.Intent
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -8,6 +11,8 @@ import android.provider.Settings
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -365,18 +370,26 @@ private fun AnalystApp() {
                                 activeDownloadId = modelId
                                 downloadProgress = 0f
                                 downloadJob = scope.launch {
+                                    var lastProgress: WhisperModelManager.DownloadProgress? = null
+                                    val modelName = modelManager.availableModels.firstOrNull { it.id == modelId }?.displayName ?: "Whisper model"
                                     try {
+                                        postModelDownloadNotification(context, modelName, 0L, 0L, stage = "Preparing download")
                                         val installed = modelManager.download(modelId) { update ->
+                                            lastProgress = update
+                                            postModelDownloadNotification(context, modelName, update.downloadedBytes, update.totalBytes)
                                             scope.launch { downloadProgress = update.fraction }
                                         }
                                         installedModelIds = modelManager.installedModels().map { it.spec.id }.toSet()
                                         if (selectedModelId == null || selectedModelId !in installedModelIds) selectedModelId = installed.spec.id
                                         modelMessage = installed.spec.displayName + " is ready for offline use."
+                                        postModelDownloadNotification(context, modelName, installed.sizeBytes, installed.sizeBytes, completed = true)
                                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                         modelMessage = "Download paused. Tap Download to resume."
+                                        lastProgress?.let { postModelDownloadNotification(context, modelName, it.downloadedBytes, it.totalBytes, stage = "Paused", ongoing = false) }
                                         throw cancelled
                                     } catch (failure: Exception) {
                                         modelError = failure.message ?: "The model could not be downloaded."
+                                        lastProgress?.let { postModelDownloadNotification(context, modelName, it.downloadedBytes, it.totalBytes, stage = "Download failed", ongoing = false) }
                                     } finally {
                                         activeDownloadId = null
                                         downloadJob = null
@@ -1055,4 +1068,60 @@ private fun ResultCard(title: String, body: String) {
         Text(title, color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
         Text(body, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
     }
+}
+
+
+private fun postModelDownloadNotification(
+    context: android.content.Context,
+    modelName: String,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    stage: String = "Downloading",
+    completed: Boolean = false,
+    ongoing: Boolean = true
+) {
+    if (Build.VERSION.SDK_INT >= 33 &&
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val channelId = "model_downloads"
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        manager.getNotificationChannel(channelId) == null) {
+        manager.createNotificationChannel(
+            NotificationChannel(channelId, "AI model downloads", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Progress and completion for user-requested on-device AI model downloads"
+            }
+        )
+    }
+
+    val intent = Intent(context, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+    }
+    val pendingIntent = PendingIntent.getActivity(
+        context, 4101, intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+    )
+    val percent = if (totalBytes > 0L) ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+    val downloadedMb = downloadedBytes / (1024L * 1024L)
+    val totalMb = totalBytes / (1024L * 1024L)
+    val detail = when {
+        completed -> "Verified and ready for offline use"
+        totalBytes > 0L -> "$stage · $downloadedMb MB of $totalMb MB"
+        else -> stage
+    }
+    val builder = NotificationCompat.Builder(context, channelId)
+        .setSmallIcon(if (completed) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_sys_download)
+        .setContentTitle(if (completed) "$modelName downloaded" else modelName)
+        .setContentText(detail)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+        .setContentIntent(pendingIntent)
+        .setOnlyAlertOnce(true)
+        .setOngoing(ongoing && !completed)
+        .setAutoCancel(completed || !ongoing)
+        .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+
+    if (totalBytes > 0L && !completed) builder.setProgress(100, percent, false)
+    if (completed) builder.setProgress(0, 0, false)
+    runCatching { NotificationManagerCompat.from(context).notify(4101, builder.build()) }
 }
