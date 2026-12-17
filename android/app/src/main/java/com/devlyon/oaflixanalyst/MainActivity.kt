@@ -198,7 +198,7 @@ private fun AnalystApp() {
     var notificationPermissionDenied by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notificationPermissionDenied = !granted
-        if (granted) tourStep = 3
+        if (granted) { tourStep = 3; screen = Screen.RESULTS }
     }
     val modelManager = remember(context) { WhisperModelManager(context) }
     var installedModelIds by remember { mutableStateOf(emptySet<String>()) }
@@ -863,7 +863,14 @@ private fun AnalystApp() {
                                     .edit().putBoolean("complete", true).apply()
                                 tourComplete = true
                             }
-                            else -> tourStep++
+                            else -> {
+                                tourStep++
+                                when (tourStep) {
+                                    1 -> screen = Screen.HOME
+                                    2 -> screen = Screen.ANALYSIS
+                                    4 -> screen = Screen.SETTINGS
+                                }
+                            }
                         }
                     }) {
                         Text(when {
