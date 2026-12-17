@@ -55,9 +55,11 @@ fun VideoPreview(videoUri: Uri, title: String) {
 
 @Composable
 fun SubtitleEditorRow(index: Int, segment: SubtitleSegment, onChange: (SubtitleSegment) -> Unit) {
-    var caption by remember(segment) { mutableStateOf(segment.text) }
-    var start by remember(segment) { mutableStateOf(segment.startMs.toString()) }
-    var end by remember(segment) { mutableStateOf(segment.endMs.toString()) }
+    // Keep the text-field state stable while the parent receives live edits.
+    // Keying remember() by the changing segment resets the cursor/focus on every keystroke.
+    var caption by remember(index) { mutableStateOf(segment.text) }
+    var start by remember(index) { mutableStateOf(segment.startMs.toString()) }
+    var end by remember(index) { mutableStateOf(segment.endMs.toString()) }
     Column(
         Modifier.fillMaxWidth().background(EditorPanel, RoundedCornerShape(13.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
