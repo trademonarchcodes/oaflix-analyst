@@ -867,10 +867,26 @@ private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String,
             Text("Manage offline speech-recognition models and available downloads.", color = Muted, fontSize = 12.sp)
             OutlinedButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) { Text("MANAGE MODELS") }
         } }
-        item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("APP UPDATES", color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text((updateVersion?.let { "Version " + it + " is available" + if (updateMandatory) " — required." else "." }) ?: updateMessage, color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
-            Button(onClick = onUpdates, modifier = Modifier.fillMaxWidth()) { Text("OPEN UPDATE CENTRE") }
+        item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text("APP UPDATE CENTRE", color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Installed: " + BuildConfig.VERSION_NAME + " • build " + BuildConfig.VERSION_CODE, color = Muted, fontSize = 11.sp)
+            Text((updateVersion?.let { "Available: " + it + if (updateMandatory) " — required." else "" }) ?: updateMessage, color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+            if (updateDownloadActive) {
+                LinearProgressIndicator(progress = { updateProgress }, modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
+                Text("Downloading update: " + (updateProgress * 100).toInt() + "%", color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            } else if (updateReady) {
+                Text("Download complete. Ready for Android installation.", color = BlueBright, fontSize = 11.sp)
+            }
+            OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth(), enabled = !updateCheckRunning && !updateDownloadActive) {
+                Text(if (updateCheckRunning) "CHECKING…" else "CHECK FOR UPDATES")
+            }
+            if (updateReady) {
+                Button(onClick = onInstallUpdate, modifier = Modifier.fillMaxWidth()) { Text("INSTALL UPDATE") }
+            } else if (updateVersion != null) {
+                Button(onClick = onDownloadUpdate, modifier = Modifier.fillMaxWidth(), enabled = !updateDownloadActive) {
+                    Text(if (updateMessage.contains("failed", ignoreCase = true)) "RETRY DOWNLOAD" else "DOWNLOAD UPDATE")
+                }
+            }
         } }
         item { OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("BACK TO HOME") } }
     }
