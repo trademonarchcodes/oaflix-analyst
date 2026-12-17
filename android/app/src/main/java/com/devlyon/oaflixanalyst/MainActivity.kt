@@ -141,7 +141,7 @@ private object AnalystAuth {
 
 private enum class Screen { HOME, ANALYSIS, RESULTS, MODELS, SETTINGS }
 
-private data class ClipExportRequest(val startMs: Long, val endMs: Long, val fileName: String)
+private data class ClipExportRequest(val startMs: Long, val endMs: Long, val fileName: String, val cropVertical: Boolean)
 
 @Composable
 private fun AnalystApp() {
@@ -192,6 +192,8 @@ private fun AnalystApp() {
     var editedSegments by remember { mutableStateOf<List<SubtitleSegment>>(emptyList()) }
     var sceneAnalysis by remember { mutableStateOf<SceneAnalysisResult?>(null) }
     var shortsCandidates by remember { mutableStateOf<List<ShortsCandidate>>(emptyList()) }
+    var visualLabels by remember { mutableStateOf<List<VisualLabel>>(emptyList()) }
+    var storySuggestions by remember { mutableStateOf<StorySuggestions?>(null) }
     var analysisSnapshot by remember { mutableStateOf<AnalysisJobSnapshot?>(null) }
     var restoredSourceUri by remember { mutableStateOf<String?>(null) }
     var analysisProgress by remember { mutableFloatStateOf(0f) }
@@ -214,7 +216,7 @@ private fun AnalystApp() {
             clipExportJob = scope.launch {
                 var output: java.io.File? = null
                 try {
-                    output = clipExporter.export(source, request.startMs, request.endMs) { clipExportProgress = it }
+                    output = clipExporter.export(source, request.startMs, request.endMs, request.cropVertical) { clipExportProgress = it }
                     clipExporter.copyTo(output, destination)
                     output = null
                     clipExportMessage = "Saved " + request.fileName + " successfully."
@@ -367,6 +369,8 @@ private fun AnalystApp() {
             }
             snapshot.scenes?.let { sceneAnalysis = it }
             if (snapshot.shorts.isNotEmpty()) shortsCandidates = snapshot.shorts
+            visualLabels = snapshot.visualLabels
+            storySuggestions = snapshot.story
         }
         AnalysisJobStore.load(context)?.let { initial ->
             applySnapshot(initial)
@@ -405,6 +409,8 @@ private fun AnalystApp() {
             editedSegments = emptyList()
             sceneAnalysis = null
             shortsCandidates = emptyList()
+            visualLabels = emptyList()
+            storySuggestions = null
             analysisProgress = 0f
             analysisStage = "Ready"
             analysisError = null
@@ -535,13 +541,15 @@ private fun AnalystApp() {
                         clipExportMessage = clipExportMessage,
                         clipExportError = clipExportError,
                         isExportingClip = clipExportJob?.isActive == true,
-                        onExportClip = { start, end, name ->
+                        onExportClip = { start, end, name, vertical ->
                             val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "OAFLIX-clip" } + ".mp4"
-                            pendingClip = ClipExportRequest(start, end, safeName)
+                            pendingClip = ClipExportRequest(start, end, safeName, vertical)
                             clipExportLauncher.launch(safeName)
                         },
                         transcription = transcription,
                         sceneAnalysis = sceneAnalysis,
+                        visualLabels = visualLabels,
+                        storySuggestions = storySuggestions,
                         shortsCandidates = shortsCandidates,
                         editedSegments = editedSegments,
                         onEditSegment = { index, segment -> editedSegments = editedSegments.toMutableList().also { it[index] = segment } },
