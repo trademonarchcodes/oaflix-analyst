@@ -320,19 +320,27 @@ private fun AnalystApp() {
         val downloadId = analystUpdateDownloadId ?: return@LaunchedEffect
         val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
         while (analystUpdateReadyUri == null && analystUpdateDownloadId == downloadId) {
-            val status = withContext(Dispatchers.IO) {
+            val info = withContext(Dispatchers.IO) {
                 manager.query(android.app.DownloadManager.Query().setFilterById(downloadId))?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getInt(cursor.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS)) else -1
-                } ?: -1
+                    if (cursor.moveToFirst()) Triple(
+                        cursor.getInt(cursor.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS)),
+                        cursor.getLong(cursor.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
+                        cursor.getLong(cursor.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                    ) else Triple(-1, 0L, -1L)
+                } ?: Triple(-1, 0L, -1L)
             }
-            when (status) {
+            analystUpdateDownloadedBytes = info.second
+            analystUpdateTotalBytes = info.third
+            analystUpdateProgress = if (info.third > 0L) (info.second.toFloat() / info.third.toFloat()).coerceIn(0f, 1f) else 0f
+            when (info.first) {
                 android.app.DownloadManager.STATUS_SUCCESSFUL -> {
+                    analystUpdateProgress = 1f
                     analystUpdateReadyUri = manager.getUriForDownloadedFile(downloadId)
                     analystUpdateMessage = if (analystUpdateReadyUri != null) "Update downloaded. Tap INSTALL to open Android's installer." else "The update file could not be opened."
                     break
                 }
                 android.app.DownloadManager.STATUS_FAILED -> {
-                    analystUpdateMessage = "The update download failed. Check your connection and try again."
+                    analystUpdateMessage = "The update download failed. Tap RETRY DOWNLOAD."
                     analystUpdateDownloadId = null
                     break
                 }
