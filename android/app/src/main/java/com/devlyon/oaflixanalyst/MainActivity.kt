@@ -784,13 +784,19 @@ private fun NavItem(icon: String, label: String, selected: Boolean, onClick: () 
 }
 
 @Composable
-private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String, updateMandatory: Boolean, notificationsEnabled: Boolean, analysisRunning: Boolean, onBack: () -> Unit, onNotifications: () -> Unit, onUpdates: () -> Unit, onOpenModels: () -> Unit) {
+private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String, updateMandatory: Boolean, notificationsEnabled: Boolean, analysisRunning: Boolean, signedInEmail: String, signedInRole: String, onSignOut: () -> Unit, onBack: () -> Unit, onNotifications: () -> Unit, onUpdates: () -> Unit, onOpenModels: () -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Text("SETTINGS", color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
             Text("Control your Analyst workspace.", color = White, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
             Text("App status, notifications, offline models and updates.", color = Muted, fontSize = 13.sp)
         }
+        item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("SIGNED-IN OAFLIX ACCOUNT", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(signedInEmail, color = White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text("Studio role: " + signedInRole.replace("_", " ").uppercase(), color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) { Text("SIGN OUT") }
+        } }
         item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text("APP VERSION", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Text(BuildConfig.VERSION_NAME + " (build " + BuildConfig.VERSION_CODE + ")", color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
