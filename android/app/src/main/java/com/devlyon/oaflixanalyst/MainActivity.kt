@@ -1,5 +1,6 @@
 package com.devlyon.oaflixanalyst
 
+import android.app.Activity
 import android.content.Intent
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,11 @@ import android.os.Build
 import android.provider.Settings
 import android.net.Uri
 import android.os.Bundle
+import com.google.android.play.core.appupdate.AppUpdateInfo
+import com.google.android.play.core.appupdate.AppUpdateManager
+import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import com.google.android.play.core.install.model.AppUpdateType
+import com.google.android.play.core.install.model.UpdateAvailability
 import androidx.activity.ComponentActivity
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -178,12 +184,21 @@ private fun AnalystApp() {
         analystUpdateVersion = null
     }
     val scope = rememberCoroutineScope()
+    @Suppress("DEPRECATION")
+    val playStoreInstalled = remember(context) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 30) context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName == "com.android.vending"
+            else context.packageManager.getInstallerPackageName(context.packageName) == "com.android.vending"
+        }.getOrDefault(false)
+    }
+    val playUpdateManager = remember(context) { AppUpdateManagerFactory.create(context) }
+    var playUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var tourComplete by remember { mutableStateOf(context.getSharedPreferences("oaflix_analyst_tour", android.content.Context.MODE_PRIVATE).getBoolean("complete", false)) }
     var tourStep by remember { mutableIntStateOf(0) }
     var notificationPermissionDenied by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notificationPermissionDenied = !granted
-        if (granted) tourStep = 3
+        if (granted) { tourStep = 3; screen = Screen.RESULTS }
     }
     val modelManager = remember(context) { WhisperModelManager(context) }
     var installedModelIds by remember { mutableStateOf(emptySet<String>()) }
@@ -280,6 +295,29 @@ private fun AnalystApp() {
 
     LaunchedEffect(updateCheckNonce) {
         updateCheckRunning = true
+        if (playStoreInstalled) {
+            playUpdateManager.appUpdateInfo
+                .addOnSuccessListener { info ->
+                    playUpdateInfo = info
+                    if (info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE && info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)) {
+                        analystUpdateVersion = "Google Play build " + info.availableVersionCode()
+                        analystUpdateMandatory = info.updatePriority() >= 4
+                        analystUpdateMessage = if (analystUpdateMandatory) "A critical OAFLIX Analyst update is available from Google Play." else "A new OAFLIX Analyst update is available from Google Play."
+                    } else if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
+                        (context as? Activity)?.let { playUpdateManager.startUpdateFlowForResult(info, AppUpdateType.IMMEDIATE, it, 8412) }
+                    } else {
+                        analystUpdateVersion = null
+                        analystUpdateMandatory = false
+                        analystUpdateMessage = "OAFLIX Analyst is up to date on Google Play."
+                    }
+                    updateCheckRunning = false
+                }
+                .addOnFailureListener { error ->
+                    analystUpdateMessage = error.message ?: "Google Play could not check for updates."
+                    updateCheckRunning = false
+                }
+            return@LaunchedEffect
+        }
         val manifest = withContext(Dispatchers.IO) {
             runCatching {
                 val connection = (java.net.URL("https://raw.githubusercontent.com/trademonarchcodes/oaflix-analyst/main/update.json").openConnection() as java.net.HttpURLConnection)
@@ -629,6 +667,13 @@ private fun AnalystApp() {
                         updateReady = analystUpdateReadyUri != null,
                         onCheckUpdates = { updateCheckNonce++; analystUpdateMessage = "Checking for updates…" },
                         onDownloadUpdate = {
+                            if (playStoreInstalled) {
+                                val info = playUpdateInfo
+                                val activity = context as? Activity
+                                if (info != null && activity != null && info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE && info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)) {
+                                    playUpdateManager.startUpdateFlowForResult(info, AppUpdateType.IMMEDIATE, activity, 8412)
+                                } else { updateCheckNonce++; analystUpdateMessage = "Checking Google Play for an available update…" }
+                            } else {
                             val url = analystUpdateUrl
                             if (!url.isNullOrBlank() && analystUpdateDownloadId == null) {
                                 analystUpdateProgress = 0f
@@ -644,8 +689,13 @@ private fun AnalystApp() {
                                 analystUpdateDownloadId = manager.enqueue(request)
                                 analystUpdateMessage = "Downloading update…"
                             }
+                            }
                         },
                         onInstallUpdate = {
+                            if (playStoreInstalled) {
+                                val info = playUpdateInfo
+                                (context as? Activity)?.let { activity -> if (info != null) playUpdateManager.startUpdateFlowForResult(info, AppUpdateType.IMMEDIATE, activity, 8412) }
+                            } else {
                             val readyUri = analystUpdateReadyUri
                             if (readyUri != null) {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
@@ -654,6 +704,7 @@ private fun AnalystApp() {
                                 } else {
                                     context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(readyUri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
                                 }
+                            }
                             }
                         },
                         signedInEmail = authSession?.email.orEmpty(),
@@ -732,6 +783,14 @@ private fun AnalystApp() {
                 text = { Text(analystUpdateMessage + "\n\nInstalled version: ${BuildConfig.VERSION_NAME}\nAvailable version: $analystUpdateVersion", color = Muted, lineHeight = 20.sp) },
                 confirmButton = {
                     TextButton(onClick = {
+                        if (playStoreInstalled) {
+                            val info = playUpdateInfo
+                            (context as? Activity)?.let { activity ->
+                                if (info != null && info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE) {
+                                    playUpdateManager.startUpdateFlowForResult(info, AppUpdateType.IMMEDIATE, activity, 8412)
+                                } else { updateCheckNonce++; analystUpdateMessage = "Checking Google Play for an update…" }
+                            }
+                        } else {
                         val readyUri = analystUpdateReadyUri
                         if (readyUri != null) {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
@@ -755,6 +814,7 @@ private fun AnalystApp() {
                                 analystUpdateMessage = "Downloading update. Android will show download progress in notifications."
                             }
                         }
+                        }
                     }) { Text(if (analystUpdateReadyUri != null) "INSTALL" else if (analystUpdateDownloadId != null) "DOWNLOADING…" else "DOWNLOAD UPDATE", color = BlueBright, fontWeight = FontWeight.Bold) }
                 },
                 dismissButton = {
@@ -763,7 +823,7 @@ private fun AnalystApp() {
             )
         }
 
-        if (!tourComplete) {
+        if (authSession != null && !tourComplete) {
             val tourTitles = listOf("WELCOME TO OAFLIX ANALYST", "YOUR FILES STAY UNDER YOUR CONTROL", "NOTIFICATIONS & BACKGROUND ANALYSIS", "EXPORTS & APP UPDATES", "YOU'RE READY")
             val tourBodies = listOf(
                 "This guided setup is required before entering Analyst. It introduces the workspace and the permissions Android controls.",
@@ -803,7 +863,14 @@ private fun AnalystApp() {
                                     .edit().putBoolean("complete", true).apply()
                                 tourComplete = true
                             }
-                            else -> tourStep++
+                            else -> {
+                                tourStep++
+                                when (tourStep) {
+                                    1 -> screen = Screen.HOME
+                                    2 -> screen = Screen.ANALYSIS
+                                    4 -> screen = Screen.SETTINGS
+                                }
+                            }
                         }
                     }) {
                         Text(when {
