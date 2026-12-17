@@ -201,13 +201,16 @@ class AnalysisForegroundService : Service() {
                         )
                         AnalysisJobStore.save(this@AnalysisForegroundService, completed)
                         updateNotification("Analysis complete", 100, false)
+                        postResultAlert("Analysis complete", "Your video analysis is ready to review.")
                     } catch (cancelled: CancellationException) {
                         updateSnapshot(status = "cancelled", stage = "Analysis cancelled")
                         updateNotification("Analysis cancelled", null, false)
+                        postResultAlert("Analysis cancelled", "The video analysis was cancelled.")
                         throw cancelled
                     } catch (failure: Exception) {
                         updateSnapshot(status = "failed", stage = "Analysis failed", error = failure.message ?: "Analysis could not be completed.")
                         updateNotification("Analysis failed", null, false)
+                        postResultAlert("Analysis failed", failure.message ?: "OAFLIX Analyst could not complete this analysis.")
                     } finally {
                         stopForegroundCompat()
                         stopSelf(startId)
@@ -276,10 +279,35 @@ class AnalysisForegroundService : Service() {
         return builder.build()
     }
 
+    private fun postResultAlert(title: String, message: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) return
+        val openIntent = PendingIntent.getActivity(
+            this, 3, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val alert = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        NotificationManagerCompat.from(this).notify(RESULT_NOTIFICATION_ID, alert)
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(CHANNEL_ID, "Video analysis", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+            val manager = getSystemService(NotificationManager::class.java)
+            val progress = NotificationChannel(CHANNEL_ID, "Video analysis progress", NotificationManager.IMPORTANCE_LOW)
+            val alerts = NotificationChannel(ALERT_CHANNEL_ID, "Analysis results", NotificationManager.IMPORTANCE_HIGH)
+                .apply { description = "Heads-up alerts when video analysis completes, fails or is cancelled" }
+            manager.createNotificationChannel(progress)
+            manager.createNotificationChannel(alerts)
         }
     }
 
@@ -304,7 +332,9 @@ class AnalysisForegroundService : Service() {
         const val EXTRA_DURATION = "duration_ms"
         const val EXTRA_MODEL_ID = "model_id"
         private const val CHANNEL_ID = "oaflix_analysis"
+        private const val ALERT_CHANNEL_ID = "oaflix_analysis_alerts"
         private const val NOTIFICATION_ID = 4107
+        private const val RESULT_NOTIFICATION_ID = 4108
 
         fun start(context: Context, source: Uri, name: String, durationMs: Long, modelId: String) {
             val intent = Intent(context, AnalysisForegroundService::class.java)
