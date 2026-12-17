@@ -33,7 +33,7 @@ class AnalysisRunner(context: Context) {
         onStage: (String) -> Unit = {},
         onProgress: (Float) -> Unit = {}
     ): VideoAnalysisResult = withContext(Dispatchers.IO) {
-        val model = models.modelFile(modelId)
+        val model = models.verifiedModelFile(modelId)
             ?: throw IllegalStateException("Download a Whisper model before starting analysis.")
         val job = workspace.beginJob(source)
         try {
