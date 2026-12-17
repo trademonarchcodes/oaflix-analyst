@@ -60,6 +60,7 @@ class AnalysisRunner(context: Context) {
             val labels = visualAnalyzer.analyse(source, durationMs) { progress ->
                 onProgress(0.80f + progress.coerceIn(0f, 1f) * 0.18f)
             }
+            onStage("Generating Shorts candidates and story suggestions")
             val shorts = ShortsCandidateSuggester.suggest(transcript.segments)
             val story = StorySuggestionEngine.suggest(transcript, labels)
             onProgress(1f)
