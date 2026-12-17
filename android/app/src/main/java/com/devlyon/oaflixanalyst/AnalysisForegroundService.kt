@@ -81,7 +81,7 @@ object AnalysisJobStore {
         snapshot.story?.let { story ->
             json.put("story", JSONObject().put("synopsis", story.synopsis).put("shortDescription", story.shortDescription)
                 .put("extendedDescription", story.extendedDescription).put("genres", JSONArray(story.genres))
-                .put("keywords", JSONArray(story.keywords)))
+                .put("keywords", JSONArray(story.keywords)).put("visualCategories", JSONArray(story.visualCategories)))
         }
 
         val temp = File(target.parentFile, "current.json.tmp")
@@ -140,7 +140,7 @@ object AnalysisJobStore {
                 return (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }
             }
             StorySuggestions(value.optString("synopsis"), value.optString("shortDescription"),
-                value.optString("extendedDescription"), strings("genres"), strings("keywords"))
+                value.optString("extendedDescription"), strings("genres"), strings("keywords"), strings("visualCategories"))
         }
         AnalysisJobSnapshot(
             status = json.getString("status"),
