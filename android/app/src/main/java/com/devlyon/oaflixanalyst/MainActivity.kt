@@ -199,6 +199,8 @@ private fun AnalystApp() {
     var shortsCandidates by remember { mutableStateOf<List<ShortsCandidate>>(emptyList()) }
     var visualLabels by remember { mutableStateOf<List<VisualLabel>>(emptyList()) }
     var storySuggestions by remember { mutableStateOf<StorySuggestions?>(null) }
+    var aiGenerating by remember { mutableStateOf(false) }
+    var aiError by remember { mutableStateOf<String?>(null) }
     var analysisSnapshot by remember { mutableStateOf<AnalysisJobSnapshot?>(null) }
     var restoredSourceUri by remember { mutableStateOf<String?>(null) }
     var analysisProgress by remember { mutableFloatStateOf(0f) }
@@ -568,6 +570,40 @@ private fun AnalystApp() {
                         sceneAnalysis = sceneAnalysis,
                         visualLabels = visualLabels,
                         storySuggestions = storySuggestions,
+                        aiGenerating = aiGenerating,
+                        aiError = aiError,
+                        onGenerateAi = {
+                            val session = authSession
+                            val transcript = transcription
+                            if (session == null || transcript == null) {
+                                aiError = "Sign in and complete speech analysis before generating an AI synopsis."
+                            } else if (!aiGenerating) {
+                                aiGenerating = true
+                                aiError = null
+                                scope.launch {
+                                    try {
+                                        val draft = OpenRouterStoryClient.generate(session.accessToken, transcript, visualLabels)
+                                        val base = storySuggestions ?: StorySuggestionEngine.suggest(transcript, visualLabels)
+                                        val updated = base.copy(
+                                            synopsis = draft.synopsis,
+                                            shortDescription = draft.shortDescription,
+                                            extendedDescription = draft.extendedDescription,
+                                            genres = draft.genres,
+                                            keywords = draft.keywords
+                                        )
+                                        storySuggestions = updated
+                                        AnalysisJobStore.load(context)?.let { snapshot ->
+                                            runCatching { AnalysisJobStore.save(context, snapshot.copy(story = updated)) }
+                                        }
+                                        aiError = "AI draft generated (confidence: ${draft.confidence}). Review every detail before publishing."
+                                    } catch (failure: Exception) {
+                                        aiError = failure.message ?: "AI metadata could not be generated. Your local analysis is unchanged."
+                                    } finally {
+                                        aiGenerating = false
+                                    }
+                                }
+                            }
+                        },
                         onStoryDraftChange = { updated ->
                             storySuggestions = updated
                             AnalysisJobStore.load(context)?.let { snapshot ->
@@ -1148,6 +1184,9 @@ private fun ResultsScreen(
     sceneAnalysis: SceneAnalysisResult?,
     visualLabels: List<VisualLabel>,
     storySuggestions: StorySuggestions?,
+    aiGenerating: Boolean,
+    aiError: String?,
+    onGenerateAi: () -> Unit,
     onStoryDraftChange: (StorySuggestions) -> Unit,
     shortsCandidates: List<ShortsCandidate>,
     editedSegments: List<SubtitleSegment>,
@@ -1211,14 +1250,19 @@ private fun ResultsScreen(
                 "Overview" -> if (storySuggestions == null) {
                     ResultCard("STORY AI", "Run analysis to generate editable synopsis, description, genre and keyword drafts from the actual transcript and visual labels.")
                 } else Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                    Button(onClick = onGenerateAi, enabled = !aiGenerating && transcription != null, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (aiGenerating) "GENERATING AI METADATA…" else "GENERATE AI SYNOPSIS & ADVISORY")
+                    }
+                    if (aiGenerating) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
+                    if (aiError != null) Text(aiError, color = if (aiError.startsWith("AI draft generated")) BlueBright else Color(0xFFFFB4AB), fontSize = 11.sp, lineHeight = 16.sp)
                     OutlinedTextField(value = storySuggestions.synopsis, onValueChange = { onStoryDraftChange(storySuggestions.copy(synopsis = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Synopsis") }, minLines = 3)
                     OutlinedTextField(value = storySuggestions.shortDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(shortDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Content advisory (short description)") }, minLines = 2)
                     OutlinedTextField(value = storySuggestions.extendedDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(extendedDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Extended description") }, minLines = 4)
                     OutlinedTextField(value = storySuggestions.genres.joinToString(", "), onValueChange = { onStoryDraftChange(storySuggestions.copy(genres = it.split(",").map(String::trim).filter(String::isNotBlank))) }, modifier = Modifier.fillMaxWidth(), label = { Text("Genres (comma separated)") }, minLines = 1)
                     OutlinedTextField(value = storySuggestions.keywords.joinToString(", "), onValueChange = { onStoryDraftChange(storySuggestions.copy(keywords = it.split(",").map(String::trim).filter(String::isNotBlank))) }, modifier = Modifier.fillMaxWidth(), label = { Text("Keywords (comma separated)") }, minLines = 2)
                     ResultCard("VISUAL CONTENT CATEGORIES", storySuggestions.visualCategories.joinToString(" • ").ifBlank { "No broad visual category confidently matched." })
-                    ResultCard("SYNOPSIS", "This offline draft deliberately does not invent a plot summary. Connect the AI story-writing service to generate a proper synopsis from the transcript and scene context.")
-                    ResultCard("CONTENT ADVISORY REVIEW", "Possible indicators are not confirmed events. Check the complete video and correct the advisory before publishing or assigning an age rating.")
+
+                    ResultCard("CONTENT ADVISORY REVIEW", "AI suggestions are not a certified age rating. Check the complete video and correct every advisory before publishing.")
                 }
                 "Subtitles" -> if (transcription == null) {
                     ResultCard("SUBTITLE TRACK", "Run offline speech analysis to generate timestamped subtitles.")
