@@ -4,6 +4,10 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
@@ -22,6 +26,7 @@ import kotlin.coroutines.resumeWithException
  * Creates a real MP4 excerpt in app-private cache. The source URI is read-only and is
  * never overwritten. The caller copies the completed output to a user-selected SAF URI.
  */
+@UnstableApi
 class VideoClipExporter(context: Context) {
     private val appContext = context.applicationContext
 
@@ -29,6 +34,7 @@ class VideoClipExporter(context: Context) {
         source: Uri,
         startMs: Long,
         endMs: Long,
+        cropVertical: Boolean = false,
         onProgress: (Float) -> Unit = {}
     ): File = withContext(Dispatchers.Main.immediate) {
         require(startMs >= 0L && endMs > startMs) { "Choose a valid clip range." }
@@ -41,6 +47,20 @@ class VideoClipExporter(context: Context) {
                     .setStartPositionMs(startMs)
                     .setEndPositionMs(endMs)
                     .build()
+            )
+            .build()
+        val editedMediaItem = EditedMediaItem.Builder(mediaItem)
+            .setEffects(
+                Effects(
+                    emptyList(),
+                    if (cropVertical) listOf(
+                        Presentation.createForWidthAndHeight(
+                            1080,
+                            1920,
+                            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                        )
+                    ) else emptyList()
+                )
             )
             .build()
         suspendCancellableCoroutine { continuation ->
@@ -75,7 +95,7 @@ class VideoClipExporter(context: Context) {
                 output.delete()
             }
             try {
-                transformer.start(mediaItem, output.absolutePath)
+                transformer.start(editedMediaItem, output.absolutePath)
             } catch (failure: Exception) {
                 output.delete()
                 if (continuation.isActive) continuation.resumeWithException(failure)
