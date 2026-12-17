@@ -34,19 +34,55 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1
-      - name: Compile and assemble debug APK
-        working-directory: android
-        run: gradle --no-daemon assembleDebug
-      - name: Verify APK
+
+      - name: Validate signing secrets and prepare keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANALYST_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANALYST_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANALYST_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANALYST_KEY_PASSWORD }}
         run: |
-          APK=android/app/build/outputs/apk/debug/app-debug.apk
-          test -s "$APK"
+          set -euo pipefail
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing required GitHub Actions secret for ${name}."
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="$RUNNER_TEMP/oaflix-analyst-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "ANALYST_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "ANALYST_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ANALYST_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "ANALYST_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Build debug and signed release APKs
+        working-directory: android
+        run: gradle --no-daemon assembleDebug assembleRelease
+
+      - name: Verify APKs and release signing certificate
+        run: |
+          set -euo pipefail
+          DEBUG_APK=android/app/build/outputs/apk/debug/app-debug.apk
+          RELEASE_APK=android/app/build/outputs/apk/release/app-release.apk
+          test -s "$DEBUG_APK"
+          test -s "$RELEASE_APK"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --verbose "$RELEASE_APK"
+          "$APKSIGNER" verify --print-certs "$RELEASE_APK" | tee output-signing-certificate.txt
           mkdir -p output
-          cp "$APK" output/OAFLIX-Analyst-debug.apk
-          sha256sum output/OAFLIX-Analyst-debug.apk
+          cp "$DEBUG_APK" output/OAFLIX-Analyst-debug.apk
+          cp "$RELEASE_APK" output/OAFLIX-Analyst-release.apk
+          sha256sum output/OAFLIX-Analyst-debug.apk output/OAFLIX-Analyst-release.apk
+
       - uses: actions/upload-artifact@v4
         with:
-          name: OAFLIX-Analyst-debug-APK
-          path: output/OAFLIX-Analyst-debug.apk
+          name: OAFLIX-Analyst-Android-APKs
+          path: |
+            output/OAFLIX-Analyst-debug.apk
+            output/OAFLIX-Analyst-release.apk
+            output-signing-certificate.txt
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
