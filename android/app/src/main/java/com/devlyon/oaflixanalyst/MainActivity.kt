@@ -1580,6 +1580,7 @@ private fun ResultsScreen(
     onExportSrt: () -> Unit,
     onExportVtt: () -> Unit
 ) {
+    val context = LocalContext.current
     val tabs = listOf("Overview", "Subtitles", "Scenes", "Visual", "Shorts", "Edit")
     val customStart = shortsStartText.toLongOrNull()
     val customEnd = shortsEndText.toLongOrNull()
@@ -1641,6 +1642,16 @@ private fun ResultsScreen(
                     OutlinedTextField(value = storySuggestions.shortDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(shortDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Content advisory / Viewer guidance") }, supportingText = { Text("Up to five single words, separated by commas. Review before publishing.") }, minLines = 1)
                     OutlinedTextField(value = storySuggestions.extendedDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(extendedDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Extended description") }, minLines = 4)
                     OutlinedTextField(value = genreText, onValueChange = onGenreTextChange, modifier = Modifier.fillMaxWidth(), label = { Text("Genres (comma separated)") }, minLines = 1)
+                    OutlinedButton(
+                        enabled = genreText.isNotBlank(),
+                        onClick = {
+                            val labels = genreText.split(',', '\n', '\r').map { it.trim().replace(Regex("\\s+"), " ") }
+                                .filter { it.isNotBlank() }.distinctBy { it.lowercase(java.util.Locale.ROOT) }
+                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OAFLIX genres", labels.joinToString(", ")))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("COPY GENRES FOR STUDIO") }
                     OutlinedTextField(value = keywordText, onValueChange = onKeywordTextChange, modifier = Modifier.fillMaxWidth(), label = { Text("Keywords (comma separated)") }, minLines = 2)
                     ResultCard("VISUAL CONTENT CATEGORIES", storySuggestions.visualCategories.joinToString(" • ").ifBlank { "No broad visual category confidently matched." })
 
