@@ -44,6 +44,7 @@ object OpenRouterStoryClient {
         val body = JSONObject()
             .put("transcript", transcriptText)
             .put("visual_labels", labels)
+            .put("advisory_format", "single_words")
         val connection = (URL(FUNCTION_URL).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20000
@@ -68,15 +69,12 @@ object OpenRouterStoryClient {
                 }
                 throw IOException(message)
             }
-            val advisories = response.optJSONArray("content_advisories").toStringList()
-            val shortDescription = response.optString("short_description").ifBlank {
-                "No clear content advisory detected from the available analysis; manual review required."
-            }
-            val advisoryText = if (advisories.isEmpty()) shortDescription
-                else advisories.joinToString(", ") + ". " + shortDescription
+            val advisories = AdvisoryLabels.normalise(response.optJSONArray("content_advisories").toStringList())
+                .ifEmpty { AdvisoryLabels.normalise(response.optString("short_description").split(",")) }
+            val advisoryText = AdvisoryLabels.format(advisories)
             AiStoryDraft(
                 synopsis = response.optString("synopsis"),
-                shortDescription = advisoryText.take(500),
+                shortDescription = advisoryText,
                 extendedDescription = response.optString("extended_description"),
                 genres = response.optJSONArray("genres").toStringList(),
                 keywords = response.optJSONArray("keywords").toStringList(),

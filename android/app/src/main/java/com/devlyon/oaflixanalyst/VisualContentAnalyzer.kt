@@ -87,17 +87,17 @@ object StorySuggestionEngine {
             .map { it.text.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }
 
         val advisoryRules = linkedMapOf(
-            "Possible strong language" to listOf("fuck", "shit", "bitch", "asshole", "damn"),
-            "Possible violence" to listOf("kill", "murder", "blood", "weapon", "shoot", "stab", "fight", "attack"),
-            "Possible smoking or tobacco use" to listOf("smoking", "cigarette", "cigar", "tobacco", "vape", "vaping"),
-            "Possible alcohol use" to listOf("alcohol", "beer", "wine", "drunk", "whiskey", "vodka"),
-            "Possible drug references" to listOf("cocaine", "heroin", "marijuana", "weed", "drug"),
-            "Possible sexual content" to listOf("sex", "sexual", "nude", "nudity"),
-            "Possible self-harm references" to listOf("suicide", "self-harm", "cut myself")
+            "Profanity" to listOf("fuck", "shit", "bitch", "asshole", "damn"),
+            "Violence" to listOf("kill", "murder", "blood", "weapon", "shoot", "stab", "fight", "attack"),
+            "Smoking" to listOf("smoking", "cigarette", "cigar", "tobacco", "vape", "vaping"),
+            "Alcohol" to listOf("alcohol", "beer", "wine", "drunk", "whiskey", "vodka"),
+            "Drugs" to listOf("cocaine", "heroin", "marijuana", "weed", "drug"),
+            "Sexuality" to listOf("sex", "sexual", "nude", "nudity"),
+            "Self-harm" to listOf("suicide", "self-harm", "cut myself")
         )
         val visualAdvisories = listOf(
-            "Possible smoking or tobacco use" to listOf("cigarette", "cigar", "smoking", "tobacco", "vape"),
-            "Possible violence" to listOf("weapon", "gun", "blood", "fight", "violence")
+            "Smoking" to listOf("cigarette", "cigar", "smoking", "tobacco", "vape"),
+            "Violence" to listOf("weapon", "gun", "blood", "fight", "violence")
         )
         val advisories = buildList {
             advisoryRules.forEach { (advisory, terms) ->
@@ -107,11 +107,7 @@ object StorySuggestionEngine {
                 if (labelNames.any { label -> terms.any { term -> label.contains(term, ignoreCase = true) } } && advisory !in this) add(advisory)
             }
         }
-        val shortDescription = if (advisories.isEmpty()) {
-            "No specific content advisory was confidently detected by the local draft. Review the full video before publishing."
-        } else {
-            advisories.joinToString("; ") + ". These are possible indicators from automated analysis; review the full video to confirm."
-        }
+        val shortDescription = AdvisoryLabels.format(advisories)
 
         val words = speech.flatMap { it.lowercase().split(Regex("[^\\p{L}\\p{N}']+")) }.filter { it.length > 3 }
         val joined = (words + labelNames.map { it.lowercase() }).joinToString(" ")
