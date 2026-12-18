@@ -2,6 +2,10 @@ package com.devlyon.oaflixanalyst
 
 import android.content.Context
 import android.net.Uri
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.FileNotFoundException
+import java.util.UUID
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -39,7 +43,7 @@ class VideoClipExporter(context: Context) {
     ): File = withContext(Dispatchers.Main.immediate) {
         require(startMs >= 0L && endMs > startMs) { "Choose a valid clip range." }
         val outputDir = appContext.cacheDir.resolve("clip-exports").apply { mkdirs() }
-        val output = File.createTempFile("oaflix-clip-", ".mp4", outputDir)
+        val output = outputDir.resolve("oaflix-clip-${UUID.randomUUID()}.mp4")
         val mediaItem = MediaItem.Builder()
             .setUri(source)
             .setClippingConfiguration(
@@ -53,13 +57,15 @@ class VideoClipExporter(context: Context) {
             .setEffects(
                 Effects(
                     emptyList(),
+                    // Render both exports instead of relying on compressed-sample trimming.
+                    // 720p is widely supported by Android's hardware encoders and players.
                     if (cropVertical) listOf(
                         Presentation.createForWidthAndHeight(
-                            1080,
-                            1920,
+                            720,
+                            1280,
                             Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
                         )
-                    ) else emptyList()
+                    ) else listOf(Presentation.createForHeight(720))
                 )
             )
             .build()
@@ -70,7 +76,7 @@ class VideoClipExporter(context: Context) {
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: androidx.media3.transformer.Composition, exportResult: ExportResult) {
                         if (continuation.isActive) {
-                            onProgress(1f)
+                            onProgress(0.99f)
                             continuation.resume(output)
                         } else output.delete()
                     }
@@ -115,11 +121,44 @@ class VideoClipExporter(context: Context) {
         }
     }
 
+    // Inspect the actual MP4 container and a readable video sample, not just its filename.
+    private fun verifyVideo(open: (MediaExtractor) -> Unit) {
+        val extractor = MediaExtractor()
+        try {
+            open(extractor)
+            val videoTrack = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) == MimeTypes.VIDEO_H264
+            } ?: throw IOException("Export did not produce a compatible H.264 video track.")
+            val format = extractor.getTrackFormat(videoTrack)
+            if (!format.containsKey(MediaFormat.KEY_DURATION) || format.getLong(MediaFormat.KEY_DURATION) <= 0L)
+                throw IOException("The exported video has no valid duration.")
+            extractor.selectTrack(videoTrack)
+            if (extractor.sampleTime < 0L) throw IOException("The exported video contains no readable frames.")
+        } finally {
+            extractor.release()
+        }
+    }
+
     suspend fun copyTo(file: File, destination: Uri) = withContext(Dispatchers.IO) {
         try {
-            appContext.contentResolver.openOutputStream(destination, "w")?.use { output ->
-                file.inputStream().use { input -> input.copyTo(output) }
+            if (!file.isFile || file.length() <= 0L) throw IOException("The export is empty. Please export again.")
+            verifyVideo { it.setDataSource(file.absolutePath) }
+            val resolver = appContext.contentResolver
+            // Explicitly truncate any previous content, and close the output before reopening it.
+            val output = try {
+                resolver.openOutputStream(destination, "rwt")
+            } catch (_: FileNotFoundException) {
+                resolver.openOutputStream(destination, "wt")
             } ?: throw IOException("The selected destination could not be opened.")
+            val copied = output.use { stream ->
+                file.inputStream().use { input -> input.copyTo(stream, 128 * 1024) }
+            }
+            if (copied != file.length()) throw IOException("The saved clip is incomplete. Please export again.")
+            resolver.openAssetFileDescriptor(destination, "r")?.use { descriptor ->
+                if (descriptor.length >= 0L && descriptor.length != copied)
+                    throw IOException("The stored clip does not match the completed export.")
+            }
+            verifyVideo { it.setDataSource(appContext, destination, null) }
         } finally {
             file.delete()
         }

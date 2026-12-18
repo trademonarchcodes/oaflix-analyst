@@ -435,21 +435,29 @@ private fun AnalystApp() {
     var clipExportMessage by remember { mutableStateOf<String?>(null) }
     var clipExportError by remember { mutableStateOf<String?>(null) }
     var clipExportJob by remember { mutableStateOf<Job?>(null) }
+    var savedClipUri by remember { mutableStateOf<Uri?>(null) }
+    var savedClipName by remember { mutableStateOf("") }
     val clipExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { destination ->
         val request = pendingClip
         pendingClip = null
         val source = selectedVideo
         if (destination != null && request != null && source != null && clipExportJob?.isActive != true) {
             clipExportProgress = 0f
+            savedClipUri = null
+            savedClipName = ""
             clipExportError = null
             clipExportMessage = "Preparing MP4 clip…"
             clipExportJob = scope.launch {
                 var output: java.io.File? = null
                 try {
                     output = clipExporter.export(source, request.startMs, request.endMs, request.cropVertical) { clipExportProgress = it }
+                    clipExportMessage = "Saving and checking MP4…"
                     clipExporter.copyTo(output, destination)
                     output = null
-                    clipExportMessage = "Saved " + request.fileName + " successfully."
+                    clipExportProgress = 1f
+                    savedClipUri = destination
+                    savedClipName = request.fileName
+                    clipExportMessage = "Saved and checked " + request.fileName + "."
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     clipExportMessage = "Clip export cancelled. Your original video is unchanged."
                     throw cancelled
@@ -908,6 +916,8 @@ private fun AnalystApp() {
                         clipExportProgress = clipExportProgress,
                         clipExportMessage = clipExportMessage,
                         clipExportError = clipExportError,
+                        savedClipUri = savedClipUri,
+                        savedClipName = savedClipName,
                         isExportingClip = clipExportJob?.isActive == true,
                         onExportClip = { start, end, name, vertical ->
                             val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "OAFLIX-clip" } + ".mp4"
@@ -1679,6 +1689,8 @@ private fun ResultsScreen(
     clipExportProgress: Float,
     clipExportMessage: String?,
     clipExportError: String?,
+    savedClipUri: Uri?,
+    savedClipName: String,
     isExportingClip: Boolean,
     onExportClip: (Long, Long, String, Boolean) -> Unit,
     transcription: TranscriptionResult?,
@@ -1755,7 +1767,9 @@ private fun ResultsScreen(
                     Text(clipExportError ?: clipExportMessage ?: "Exporting MP4…", color = if (clipExportError != null) Color(0xFFFF9B9B) else BlueBright, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     if (isExportingClip) {
                         LinearProgressIndicator(progress = { clipExportProgress }, modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
-                        Text("Rendering clip: " + (clipExportProgress * 100).toInt() + "%", color = Muted, fontSize = 10.sp)
+                        Text("Preparing clip: " + (clipExportProgress * 100).toInt() + "%", color = Muted, fontSize = 10.sp)
+                    } else if (savedClipUri != null && clipExportError == null) {
+                        VideoPreview(videoUri = savedClipUri, title = savedClipName)
                     }
                 }
             }

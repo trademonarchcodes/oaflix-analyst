@@ -54,7 +54,7 @@ fun VideoPreview(videoUri: Uri, title: String) {
                 opened = previewPlayer
                 previewPlayer.addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
-                        previewError = "Preview is unavailable on this device. Your selected video is still available for analysis."
+                        previewError = "Video playback failed on this device (" + error.errorCodeName + "). Try another player or re-export the clip."
                         requested = false
                     }
                 })
