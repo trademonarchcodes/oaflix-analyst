@@ -149,6 +149,55 @@ private enum class Screen { HOME, ANALYSIS, RESULTS, MODELS, SETTINGS }
 
 private data class ClipExportRequest(val startMs: Long, val endMs: Long, val fileName: String, val cropVertical: Boolean)
 
+// Editor state is separate from the analysis service's immutable results.
+private data class AnalystEditChange(val key: String, val before: String, val after: String) {
+    val section: String get() = when {
+        key == "story" -> "Overview"
+        key == "shorts" -> "Shorts"
+        else -> "Edit"
+    }
+    fun json() = JSONObject().put("key", key).put("before", before).put("after", after)
+    companion object {
+        fun parse(value: JSONObject) = AnalystEditChange(value.getString("key"), value.getString("before"), value.getString("after"))
+    }
+}
+
+private fun editStoryJson(story: StorySuggestions?, genres: String, keywords: String): String =
+    if (story == null) "" else JSONObject().put("synopsis", story.synopsis)
+        .put("advisory", story.shortDescription).put("description", story.extendedDescription)
+        .put("genreText", genres).put("keywordText", keywords)
+        .put("visual", JSONArray(story.visualCategories)).toString()
+
+private fun readEditStory(raw: String): Triple<StorySuggestions?, String, String> {
+    if (raw.isBlank()) return Triple(null, "", "")
+    val value = JSONObject(raw)
+    val genres = value.optString("genreText")
+    val keywords = value.optString("keywordText")
+    val visual = value.optJSONArray("visual") ?: JSONArray()
+    fun tags(text: String) = text.split(",").map(String::trim).filter(String::isNotBlank)
+    return Triple(StorySuggestions(value.optString("synopsis"), value.optString("advisory"),
+        value.optString("description"), tags(genres), tags(keywords),
+        (0 until visual.length()).map { visual.optString(it) }), genres, keywords)
+}
+
+private fun editCaptionJson(segment: SubtitleSegment): String = JSONObject()
+    .put("start", segment.startMs).put("end", segment.endMs).put("text", segment.text).toString()
+
+private fun readEditCaption(raw: String): SubtitleSegment = JSONObject(raw).let {
+    SubtitleSegment(it.getLong("start"), it.getLong("end"), it.getString("text"))
+}
+
+private fun editShortsJson(start: String, end: String, vertical: Boolean): String =
+    JSONObject().put("start", start).put("end", end).put("vertical", vertical).toString()
+
+private fun editorProjectKey(email: String, snapshot: AnalysisJobSnapshot): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    fun add(value: String) { digest.update(value.toByteArray(Charsets.UTF_8)); digest.update(byteArrayOf(0)) }
+    add(email.trim().lowercase(java.util.Locale.ROOT)); add(snapshot.sourceUri); add(snapshot.durationMs.toString()); add(snapshot.modelId)
+    snapshot.transcription?.segments?.forEach { add(it.startMs.toString()); add(it.endMs.toString()); add(it.text) }
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
 @Composable
 private fun AnalystApp() {
     var screen by remember { mutableStateOf(Screen.HOME) }
@@ -214,6 +263,16 @@ private fun AnalystApp() {
     var shortsCandidates by remember { mutableStateOf<List<ShortsCandidate>>(emptyList()) }
     var visualLabels by remember { mutableStateOf<List<VisualLabel>>(emptyList()) }
     var storySuggestions by remember { mutableStateOf<StorySuggestions?>(null) }
+    var genreText by remember { mutableStateOf("") }
+    var keywordText by remember { mutableStateOf("") }
+    var shortsStartText by remember { mutableStateOf("0") }
+    var shortsEndText by remember { mutableStateOf("0") }
+    var cropVertical by remember { mutableStateOf(true) }
+    val editorPrefs = remember(context) { context.getSharedPreferences("oaflix_analyst_editor_drafts", android.content.Context.MODE_PRIVATE) }
+    var activeDraftKey by remember { mutableStateOf<String?>(null) }
+    var undoEdits by remember { mutableStateOf<List<AnalystEditChange>>(emptyList()) }
+    var redoEdits by remember { mutableStateOf<List<AnalystEditChange>>(emptyList()) }
+    var editSaveStatus by remember { mutableStateOf("Auto-save on") }
     var aiGenerating by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf<String?>(null) }
     var analysisSnapshot by remember { mutableStateOf<AnalysisJobSnapshot?>(null) }
@@ -221,6 +280,131 @@ private fun AnalystApp() {
     var analysisProgress by remember { mutableFloatStateOf(0f) }
     var analysisStage by remember { mutableStateOf("Ready") }
     var analysisError by remember { mutableStateOf<String?>(null) }
+
+    fun clearEditorSession() {
+        activeDraftKey = null
+        undoEdits = emptyList()
+        redoEdits = emptyList()
+        genreText = ""
+        keywordText = ""
+        shortsStartText = "0"
+        shortsEndText = "0"
+        cropVertical = true
+        editSaveStatus = "Auto-save on"
+    }
+
+    fun applyEditValue(key: String, value: String) {
+        when {
+            key == "story" -> {
+                val (story, genres, keywords) = readEditStory(value)
+                storySuggestions = story
+                genreText = genres
+                keywordText = keywords
+            }
+            key == "shorts" -> {
+                val json = JSONObject(value)
+                shortsStartText = json.optString("start", "0")
+                shortsEndText = json.optString("end", "0")
+                cropVertical = json.optBoolean("vertical", true)
+            }
+            key.startsWith("caption:") -> {
+                val index = key.substringAfter(":").toIntOrNull()
+                if (index != null && index in editedSegments.indices) {
+                    editedSegments = editedSegments.toMutableList().also { it[index] = readEditCaption(value) }
+                }
+            }
+        }
+    }
+
+    fun persistEdits(explicit: Boolean = false) {
+        val key = activeDraftKey ?: return
+        try {
+            val original = transcription?.segments.orEmpty()
+            val changed = JSONArray()
+            editedSegments.forEachIndexed { index, segment ->
+                if (original.getOrNull(index) != segment) changed.put(JSONObject().put("index", index).put("value", editCaptionJson(segment)))
+            }
+            val payload = JSONObject()
+                .put("story", editStoryJson(storySuggestions, genreText, keywordText))
+                .put("shorts", editShortsJson(shortsStartText, shortsEndText, cropVertical))
+                .put("captions", changed)
+                .put("undo", JSONArray(undoEdits.map { it.json() }))
+                .put("redo", JSONArray(redoEdits.map { it.json() }))
+            val editor = editorPrefs.edit().putString(key, payload.toString())
+            if (explicit) {
+                editSaveStatus = if (editor.commit()) "Saved on this device ✓" else "Save failed. Tap Save to retry."
+            } else {
+                editor.apply()
+                editSaveStatus = "Auto-saved on this device"
+            }
+        } catch (_: Exception) {
+            editSaveStatus = "Save failed. Tap Save to retry."
+        }
+    }
+
+    fun recordEdit(key: String, before: String, after: String) {
+        if (activeDraftKey == null || before == after) return
+        val change = AnalystEditChange(key, before, after)
+        applyEditValue(key, after)
+        undoEdits = (undoEdits + change).takeLast(150)
+        redoEdits = redoEdits.filterNot { it.section == change.section }
+        persistEdits()
+    }
+
+    fun editSection(tab: String) = if (tab == "Subtitles") "Edit" else tab
+    fun navigateEditHistory(redo: Boolean) {
+        val section = editSection(resultTab)
+        val source = if (redo) redoEdits else undoEdits
+        val index = source.indexOfLast { it.section == section }
+        if (index < 0) return
+        val change = source[index]
+        applyEditValue(change.key, if (redo) change.after else change.before)
+        val remaining = source.toMutableList().also { it.removeAt(index) }
+        if (redo) {
+            redoEdits = remaining
+            undoEdits = (undoEdits + change).takeLast(150)
+        } else {
+            undoEdits = remaining
+            redoEdits = (redoEdits + change).takeLast(150)
+        }
+        persistEdits()
+    }
+
+    fun restoreEditor(snapshot: AnalysisJobSnapshot, email: String) {
+        clearEditorSession()
+        val key = editorProjectKey(email, snapshot)
+        activeDraftKey = key
+        storySuggestions = snapshot.story
+        genreText = snapshot.story?.genres?.joinToString(", ").orEmpty()
+        keywordText = snapshot.story?.keywords?.joinToString(", ").orEmpty()
+        editedSegments = snapshot.transcription?.segments.orEmpty()
+        shortsStartText = snapshot.shorts.firstOrNull()?.startMs?.toString() ?: "0"
+        shortsEndText = snapshot.shorts.firstOrNull()?.endMs?.toString() ?: "0"
+        val raw = editorPrefs.getString(key, null) ?: return
+        runCatching {
+            val data = JSONObject(raw)
+            if (data.has("story")) applyEditValue("story", data.getString("story"))
+            if (data.has("shorts")) applyEditValue("shorts", data.getString("shorts"))
+            val captions = data.optJSONArray("captions") ?: JSONArray()
+            val restored = editedSegments.toMutableList()
+            for (i in 0 until captions.length()) {
+                val item = captions.getJSONObject(i)
+                val index = item.getInt("index")
+                if (index in restored.indices) restored[index] = readEditCaption(item.getString("value"))
+            }
+            editedSegments = restored
+            fun history(key: String): List<AnalystEditChange> {
+                val array = data.optJSONArray(key) ?: JSONArray()
+                return (0 until array.length()).map { AnalystEditChange.parse(array.getJSONObject(it)) }.takeLast(150)
+            }
+            undoEdits = history("undo")
+            redoEdits = history("redo")
+            editSaveStatus = "Saved edits restored ✓"
+        }.onFailure {
+            editSaveStatus = "Some saved edits could not be restored."
+        }
+    }
+
     val clipExporter = remember(context) { VideoClipExporter(context) }
     var pendingClip by remember { mutableStateOf<ClipExportRequest?>(null) }
     var clipExportProgress by remember { mutableFloatStateOf(0f) }
@@ -398,9 +582,11 @@ private fun AnalystApp() {
         if (selectedModelId !in installedModelIds) selectedModelId = installedModelIds.firstOrNull()
     }
 
-    // Restore the last project and follow the foreground service while it works.
-    LaunchedEffect(context) {
+    // Restore the project once. Subsequent service polling must never overwrite editor changes.
+    LaunchedEffect(context, authSession?.email) {
+        val email = authSession?.email ?: return@LaunchedEffect
         fun applySnapshot(snapshot: AnalysisJobSnapshot) {
+            val previous = analysisSnapshot
             analysisSnapshot = snapshot
             analysisProgress = snapshot.progress
             analysisStage = snapshot.stage
@@ -421,14 +607,18 @@ private fun AnalystApp() {
                     }
                 }
             }
-            snapshot.transcription?.let {
-                transcription = it
-                editedSegments = it.segments
-            }
+            if (snapshot.status == "completed" && previous != null && previous.status == "completed" &&
+                previous.sourceUri == snapshot.sourceUri && previous.modelId == snapshot.modelId && activeDraftKey != null) return
+            snapshot.transcription?.let { transcription = it }
             snapshot.scenes?.let { sceneAnalysis = it }
-            if (snapshot.shorts.isNotEmpty()) shortsCandidates = snapshot.shorts
+            shortsCandidates = snapshot.shorts
             visualLabels = snapshot.visualLabels
-            storySuggestions = snapshot.story
+            if (snapshot.status == "completed") {
+                restoreEditor(snapshot, email)
+            } else if (activeDraftKey == null) {
+                editedSegments = snapshot.transcription?.segments.orEmpty()
+                storySuggestions = snapshot.story
+            }
         }
         AnalysisJobStore.load(context)?.let { initial ->
             applySnapshot(initial)
@@ -456,6 +646,8 @@ private fun AnalystApp() {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            persistEdits()
+            clearEditorSession()
             AnalysisJobStore.clear(context)
             analysisSnapshot = null
             restoredSourceUri = null
@@ -566,6 +758,8 @@ private fun AnalystApp() {
                             val duration = inspection?.durationMs
                             if (source != null && modelId != null && duration != null &&
                                 analysisSnapshot?.status != "running") {
+                                persistEdits()
+                                clearEditorSession()
                                 analysisError = null
                                 analysisProgress = 0f
                                 analysisStage = "Starting analysis"
@@ -591,7 +785,7 @@ private fun AnalystApp() {
                     )
                     Screen.RESULTS -> ResultsScreen(
                         tab = resultTab,
-                        onTab = { resultTab = it },
+                        onTab = { persistEdits(); resultTab = it },
                         hasVideo = selectedVideo != null,
                         selectedName = selectedName,
                         videoUri = selectedVideo,
@@ -609,6 +803,18 @@ private fun AnalystApp() {
                         sceneAnalysis = sceneAnalysis,
                         visualLabels = visualLabels,
                         storySuggestions = storySuggestions,
+                        genreText = genreText,
+                        keywordText = keywordText,
+                        onGenreTextChange = { raw ->
+                            storySuggestions?.let { story ->
+                                recordEdit("story", editStoryJson(story, genreText, keywordText), editStoryJson(story, raw, keywordText))
+                            }
+                        },
+                        onKeywordTextChange = { raw ->
+                            storySuggestions?.let { story ->
+                                recordEdit("story", editStoryJson(story, genreText, keywordText), editStoryJson(story, genreText, raw))
+                            }
+                        },
                         aiGenerating = aiGenerating,
                         aiError = aiError,
                         onGenerateAi = {
@@ -619,6 +825,7 @@ private fun AnalystApp() {
                             } else if (!aiGenerating) {
                                 aiGenerating = true
                                 aiError = null
+                                val generatingFor = activeDraftKey
                                 scope.launch {
                                     try {
                                         val draft = OpenRouterStoryClient.generate(session.accessToken, transcript, visualLabels)
@@ -630,9 +837,9 @@ private fun AnalystApp() {
                                             genres = draft.genres,
                                             keywords = draft.keywords
                                         )
-                                        storySuggestions = updated
-                                        AnalysisJobStore.load(context)?.let { snapshot ->
-                                            runCatching { AnalysisJobStore.save(context, snapshot.copy(story = updated)) }
+                                        if (generatingFor != null && generatingFor == activeDraftKey) {
+                                            recordEdit("story", editStoryJson(storySuggestions, genreText, keywordText),
+                                                editStoryJson(updated, updated.genres.joinToString(", "), updated.keywords.joinToString(", ")))
                                         }
                                         aiError = "AI draft generated (confidence: ${draft.confidence}). Review every detail before publishing."
                                     } catch (failure: Exception) {
@@ -644,14 +851,28 @@ private fun AnalystApp() {
                             }
                         },
                         onStoryDraftChange = { updated ->
-                            storySuggestions = updated
-                            AnalysisJobStore.load(context)?.let { snapshot ->
-                                runCatching { AnalysisJobStore.save(context, snapshot.copy(story = updated)) }
-                            }
+                            recordEdit("story", editStoryJson(storySuggestions, genreText, keywordText), editStoryJson(updated, genreText, keywordText))
                         },
                         shortsCandidates = shortsCandidates,
+                        shortsStartText = shortsStartText,
+                        shortsEndText = shortsEndText,
+                        cropVertical = cropVertical,
+                        onShortsChange = { start, end, crop ->
+                            recordEdit("shorts", editShortsJson(shortsStartText, shortsEndText, cropVertical), editShortsJson(start, end, crop))
+                        },
                         editedSegments = editedSegments,
-                        onEditSegment = { index, segment -> editedSegments = editedSegments.toMutableList().also { it[index] = segment } },
+                        onEditSegment = { index, segment ->
+                            editedSegments.getOrNull(index)?.let { before ->
+                                recordEdit("caption:$index", editCaptionJson(before), editCaptionJson(segment))
+                            }
+                        },
+                        canSaveEdits = activeDraftKey != null,
+                        canUndo = undoEdits.any { it.section == editSection(resultTab) },
+                        canRedo = redoEdits.any { it.section == editSection(resultTab) },
+                        editSaveStatus = editSaveStatus,
+                        onUndo = { navigateEditHistory(false) },
+                        onRedo = { navigateEditHistory(true) },
+                        onSave = { persistEdits(explicit = true) },
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
                         onExportSrt = { exportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".srt") },
                         onExportVtt = { vttExportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".vtt") }
@@ -711,6 +932,14 @@ private fun AnalystApp() {
                         signedInEmail = authSession?.email.orEmpty(),
                         signedInRole = authSession?.role.orEmpty(),
                         onSignOut = {
+                            persistEdits(explicit = true)
+                            clearEditorSession()
+                            analysisSnapshot = null
+                            transcription = null
+                            editedSegments = emptyList()
+                            storySuggestions = null
+                            restoredSourceUri = null
+                            selectedVideo = null
                             authPrefs.edit().clear().apply()
                             authSession = null
                             screen = Screen.HOME
@@ -1302,28 +1531,40 @@ private fun ResultsScreen(
     sceneAnalysis: SceneAnalysisResult?,
     visualLabels: List<VisualLabel>,
     storySuggestions: StorySuggestions?,
+    genreText: String,
+    keywordText: String,
+    onGenreTextChange: (String) -> Unit,
+    onKeywordTextChange: (String) -> Unit,
     aiGenerating: Boolean,
     aiError: String?,
     onGenerateAi: () -> Unit,
     onStoryDraftChange: (StorySuggestions) -> Unit,
     shortsCandidates: List<ShortsCandidate>,
+    shortsStartText: String,
+    shortsEndText: String,
+    cropVertical: Boolean,
+    onShortsChange: (String, String, Boolean) -> Unit,
     editedSegments: List<SubtitleSegment>,
     onEditSegment: (Int, SubtitleSegment) -> Unit,
+    canSaveEdits: Boolean,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    editSaveStatus: String,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onSave: () -> Unit,
     onChooseVideo: () -> Unit,
     onExportSrt: () -> Unit,
     onExportVtt: () -> Unit
 ) {
     val tabs = listOf("Overview", "Subtitles", "Scenes", "Visual", "Shorts", "Edit")
-    var cropVertical by remember { mutableStateOf(true) }
-    val firstCandidate = shortsCandidates.firstOrNull()
-    var shortsStartText by remember(shortsCandidates) { mutableStateOf(firstCandidate?.startMs?.toString() ?: "0") }
-    var shortsEndText by remember(shortsCandidates) { mutableStateOf(firstCandidate?.endMs?.toString() ?: "0") }
     val customStart = shortsStartText.toLongOrNull()
     val customEnd = shortsEndText.toLongOrNull()
     val customRangeValid = customStart != null && customEnd != null && customStart >= 0L && customEnd > customStart &&
         (durationMs == null || customEnd <= durationMs)
+    Column(Modifier.fillMaxSize()) {
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.weight(1f).fillMaxWidth(),
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -1376,8 +1617,8 @@ private fun ResultsScreen(
                     OutlinedTextField(value = storySuggestions.synopsis, onValueChange = { onStoryDraftChange(storySuggestions.copy(synopsis = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Synopsis") }, minLines = 3)
                     OutlinedTextField(value = storySuggestions.shortDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(shortDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Content advisories / viewer guidance (violence, smoking, faith-based themes, etc.)") }, supportingText = { Text("Keep this separate from the synopsis. Review and edit every suggested advisory before using it for publishing.") }, minLines = 3)
                     OutlinedTextField(value = storySuggestions.extendedDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(extendedDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Extended description") }, minLines = 4)
-                    OutlinedTextField(value = storySuggestions.genres.joinToString(", "), onValueChange = { onStoryDraftChange(storySuggestions.copy(genres = it.split(",").map(String::trim).filter(String::isNotBlank))) }, modifier = Modifier.fillMaxWidth(), label = { Text("Genres (comma separated)") }, minLines = 1)
-                    OutlinedTextField(value = storySuggestions.keywords.joinToString(", "), onValueChange = { onStoryDraftChange(storySuggestions.copy(keywords = it.split(",").map(String::trim).filter(String::isNotBlank))) }, modifier = Modifier.fillMaxWidth(), label = { Text("Keywords (comma separated)") }, minLines = 2)
+                    OutlinedTextField(value = genreText, onValueChange = onGenreTextChange, modifier = Modifier.fillMaxWidth(), label = { Text("Genres (comma separated)") }, minLines = 1)
+                    OutlinedTextField(value = keywordText, onValueChange = onKeywordTextChange, modifier = Modifier.fillMaxWidth(), label = { Text("Keywords (comma separated)") }, minLines = 2)
                     ResultCard("VISUAL CONTENT CATEGORIES", storySuggestions.visualCategories.joinToString(" • ").ifBlank { "No broad visual category confidently matched." })
 
                     ResultCard("CONTENT ADVISORY REVIEW", "AI suggestions are not a certified age rating. Check the complete video and correct every advisory before publishing.")
@@ -1387,7 +1628,7 @@ private fun ResultsScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ResultCard("SUBTITLE TRACK", "${transcription.segments.size} caption segments • ${transcription.modelId} • ${transcription.detectedLanguage ?: "Language auto-detected"}")
-                        transcription.segments.take(80).forEach { segment ->
+                        editedSegments.take(80).forEach { segment ->
                             Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(12.dp)) {
                                 Text("${formatSubtitleTime(segment.startMs)} – ${formatSubtitleTime(segment.endMs)}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 Text(segment.text, color = White, fontSize = 12.sp)
@@ -1444,11 +1685,11 @@ private fun ResultsScreen(
                         ResultCard("SHORTS AI CANDIDATES", "${shortsCandidates.size} candidate moments ranked using speech continuity, dialogue cues and caption density. This is a review shortlist, not a guarantee of virality.")
                         Text("CUSTOM CLIP RANGE", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = shortsStartText, onValueChange = { shortsStartText = it.filter(Char::isDigit) }, modifier = Modifier.weight(1f), label = { Text("Start (ms)") }, singleLine = true)
-                            OutlinedTextField(value = shortsEndText, onValueChange = { shortsEndText = it.filter(Char::isDigit) }, modifier = Modifier.weight(1f), label = { Text("End (ms)") }, singleLine = true)
+                            OutlinedTextField(value = shortsStartText, onValueChange = { onShortsChange(it.filter(Char::isDigit), shortsEndText, cropVertical) }, modifier = Modifier.weight(1f), label = { Text("Start (ms)") }, singleLine = true)
+                            OutlinedTextField(value = shortsEndText, onValueChange = { onShortsChange(shortsStartText, it.filter(Char::isDigit), cropVertical) }, modifier = Modifier.weight(1f), label = { Text("End (ms)") }, singleLine = true)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = cropVertical, onCheckedChange = { cropVertical = it })
+                            Checkbox(checked = cropVertical, onCheckedChange = { onShortsChange(shortsStartText, shortsEndText, it) })
                             Column {
                                 Text("Portrait 9:16 crop", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 Text("Centre-crops to a vertical frame for Shorts.", color = Muted, fontSize = 10.sp)
@@ -1462,7 +1703,7 @@ private fun ResultsScreen(
                                 Text("CANDIDATE ${index + 1} • SCORE ${candidate.highlightScore}/100", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                                 Text("${formatSubtitleTime(candidate.startMs)} – ${formatSubtitleTime(candidate.endMs)}", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 Text("${candidate.captionCount} caption segments • ${(candidate.speechCoverage * 100).toInt()}% speech coverage • ${candidate.reason}", color = Muted, fontSize = 10.sp)
-                                Button(onClick = { shortsStartText = candidate.startMs.toString(); shortsEndText = candidate.endMs.toString() }, modifier = Modifier.fillMaxWidth()) {
+                                Button(onClick = { onShortsChange(candidate.startMs.toString(), candidate.endMs.toString(), cropVertical) }, modifier = Modifier.fillMaxWidth()) {
                                     Text("USE THIS RANGE", fontWeight = FontWeight.Bold)
                                 }
                             }
@@ -1475,12 +1716,19 @@ private fun ResultsScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ResultCard("EDIT SUBTITLES", "Changes here are applied to both SRT and WebVTT exports. Your original video remains unchanged. To add these captions to OAFLIX, export WebVTT, then upload the .vtt file in Studio when submitting the matching movie or episode.")
-                        editedSegments.forEachIndexed { index, segment ->
-                            SubtitleEditorRow(index = index, segment = segment, onChange = { onEditSegment(index, it) })
-                        }
-                        Button(onClick = onExportSrt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT EDITED SRT") }
-                        OutlinedButton(onClick = onExportVtt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT EDITED WEBVTT", color = BlueBright) }
                     }
+                }
+            }
+        }
+        if (tab == "Edit" && transcription != null) {
+            items(editedSegments.size, key = { index -> "caption-$index" }) { index ->
+                SubtitleEditorRow(index = index, segment = editedSegments[index], onChange = { onEditSegment(index, it) })
+            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onExportSrt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT EDITED SRT") }
+                    OutlinedButton(onClick = onExportVtt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT EDITED WEBVTT", color = BlueBright) }
+                    OutlinedButton(onClick = onSave, enabled = canSaveEdits, modifier = Modifier.fillMaxWidth()) { Text("SAVE ALL EDITS") }
                 }
             }
         }
@@ -1497,6 +1745,18 @@ private fun ResultsScreen(
                 Text("＋   SELECT VIDEO", color = BlueBright, fontWeight = FontWeight.Bold)
             }
         }
+    }
+    if (canSaveEdits) {
+        Column(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.weight(1f)) { Text("↶ Undo", fontSize = 12.sp) }
+                OutlinedButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.weight(1f)) { Text("↷ Redo", fontSize = 12.sp) }
+                Button(onClick = onSave, modifier = Modifier.weight(1f)) { Text("Save", fontSize = 12.sp) }
+            }
+            Text(editSaveStatus, color = if (editSaveStatus.contains("failed")) Color(0xFFFF9B9B) else Muted, fontSize = 11.sp)
+        }
+    }
     }
 }
 
