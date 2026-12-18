@@ -87,6 +87,38 @@ object OpenRouterStoryClient {
         }
     }
 
+    /** Only early evidence is sent for trailer narration; creator must still check for spoilers. */
+    suspend fun generateTrailerNarration(
+        accessToken: String, transcript: TranscriptionResult, visualLabels: List<VisualLabel>,
+        cutoffMs: Long, maxWords: Int
+    ): String = withContext(Dispatchers.IO) {
+        require(accessToken.isNotBlank()) { "Sign in first." }
+        val opening = transcript.segments.filter { it.endMs <= cutoffMs }
+            .joinToString("\n") { "[${it.startMs}ms] ${it.text.trim()}" }.take(25000)
+        val labels = JSONArray()
+        visualLabels.filter { it.timestampMs <= cutoffMs }.take(24).forEach {
+            labels.put(JSONObject().put("label", it.text).put("timestamp_ms", it.timestampMs))
+        }
+        require(opening.isNotBlank() || labels.length() > 0) { "Not enough opening-scene evidence. Write a narration draft manually." }
+        val payload = JSONObject().put("task", "trailer_narration").put("max_words", maxWords)
+            .put("transcript", opening).put("visual_labels", labels)
+        val connection = (URL(FUNCTION_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; connectTimeout = 20000; readTimeout = 60000; doOutput = true
+            setRequestProperty("apikey", SUPABASE_PUBLISHABLE_KEY)
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "application/json")
+        }
+        try {
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val response = JSONObject(raw)
+            if (code !in 200..299) throw IOException(response.optString("error", "Trailer AI is temporarily unavailable."))
+            response.optString("narration").trim().takeIf { it.isNotBlank() } ?: throw IOException("No narration returned. Please retry.")
+        } finally { connection.disconnect() }
+    }
+
     private fun JSONArray?.toStringList(): List<String> {
         if (this == null) return emptyList()
         return (0 until length()).mapNotNull { index ->

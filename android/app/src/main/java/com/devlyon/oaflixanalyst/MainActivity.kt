@@ -814,6 +814,7 @@ private fun AnalystApp() {
                         },
                         transcription = transcription,
                         sceneAnalysis = sceneAnalysis,
+                        trailerAccessToken = authSession?.accessToken,
                         visualLabels = visualLabels,
                         storySuggestions = storySuggestions,
                         genreText = genreText,
@@ -1551,6 +1552,7 @@ private fun ResultsScreen(
     onExportClip: (Long, Long, String, Boolean) -> Unit,
     transcription: TranscriptionResult?,
     sceneAnalysis: SceneAnalysisResult?,
+    trailerAccessToken: String?,
     visualLabels: List<VisualLabel>,
     storySuggestions: StorySuggestions?,
     genreText: String,
@@ -1581,6 +1583,14 @@ private fun ResultsScreen(
     onExportVtt: () -> Unit
 ) {
     val context = LocalContext.current
+    val trailerScope = rememberCoroutineScope()
+    var trailerNarration by remember(videoUri) { mutableStateOf("") }
+    var trailerMessage by remember(videoUri) { mutableStateOf("") }
+    var generatingTrailer by remember(videoUri) { mutableStateOf(false) }
+    val trailerRanges = remember(durationMs, sceneAnalysis) {
+        if (durationMs == null || sceneAnalysis == null) emptyList()
+        else TrailerScenePlan.suggest(durationMs, sceneAnalysis.changes.map { it.timestampMs })
+    }
     val tabs = listOf("Overview", "Subtitles", "Scenes", "Visual", "Shorts", "Edit")
     val customStart = shortsStartText.toLongOrNull()
     val customEnd = shortsEndText.toLongOrNull()
@@ -1678,6 +1688,46 @@ private fun ResultsScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ResultCard("VISUAL TRANSITIONS", "${sceneAnalysis.changes.size} transition candidates • ${sceneAnalysis.sampledFrames} frames sampled • ${sceneAnalysis.samplingIntervalMs / 1000}s sampling interval")
+                        if (trailerRanges.isNotEmpty() && durationMs != null) {
+                            ResultCard("TRAILER PLAN", "Opening-scene suggestions for a promotional trailer. Review every clip and narration for spoilers in Studio before submitting.")
+                            Text(trailerRanges.joinToString("\n") { "${formatSubtitleTime(it.startMs)} – ${formatSubtitleTime(it.endMs)}" },
+                                color = White, fontSize = 12.sp, lineHeight = 18.sp)
+                            Button(onClick = {
+                                val token = trailerAccessToken
+                                val transcript = transcription
+                                if (token == null || transcript == null) {
+                                    trailerMessage = "Sign in and complete speech analysis first."
+                                } else {
+                                    generatingTrailer = true; trailerMessage = "Generating opening-scene narration…"
+                                    trailerScope.launch {
+                                        try {
+                                            val seconds = trailerRanges.sumOf { it.endMs - it.startMs } / 1000L
+                                            trailerNarration = OpenRouterStoryClient.generateTrailerNarration(token, transcript, visualLabels,
+                                                TrailerScenePlan.openingCutoff(durationMs), (seconds * 2L).toInt().coerceIn(8, 65))
+                                            trailerMessage = "Draft ready. Review and edit before copying."
+                                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                        catch (e: Exception) { trailerMessage = e.message ?: "Trailer narration unavailable. Write your own below." }
+                                        finally { generatingTrailer = false }
+                                    }
+                                }
+                            }, enabled = !generatingTrailer, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (generatingTrailer) "GENERATING NARRATION…" else "GENERATE TRAILER NARRATION")
+                            }
+                            if (trailerMessage.isNotBlank()) Text(trailerMessage, color = Muted, fontSize = 11.sp)
+                            OutlinedTextField(value = trailerNarration, onValueChange = { trailerNarration = it },
+                                modifier = Modifier.fillMaxWidth(), label = { Text("Review / edit trailer narration") }, minLines = 3)
+                            OutlinedButton(onClick = {
+                                val plan = org.json.JSONObject().put("format", "oaflix-trailer-plan-1")
+                                    .put("sourceName", selectedName).put("durationMs", durationMs)
+                                    .put("narration", trailerNarration)
+                                val ranges = org.json.JSONArray()
+                                trailerRanges.forEach { ranges.put(org.json.JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)) }
+                                plan.put("ranges", ranges)
+                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OAFLIX Trailer Plan", plan.toString()))
+                                trailerMessage = "Copied. Open Studio → Trailer AI → Import Analyst plan."
+                            }, enabled = !generatingTrailer, modifier = Modifier.fillMaxWidth()) { Text("COPY TRAILER PLAN FOR STUDIO") }
+                        }
                         sceneAnalysis.changes.take(100).forEachIndexed { index, change ->
                             val clipEnd = sceneAnalysis.changes.getOrNull(index + 1)?.timestampMs ?: durationMs ?: 0L
                             Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(10.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
