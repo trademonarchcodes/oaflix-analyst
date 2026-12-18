@@ -11,6 +11,7 @@ import android.os.Build
 import android.provider.Settings
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import com.google.android.play.core.appupdate.AppUpdateInfo
 import com.google.android.play.core.appupdate.AppUpdateManager
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory
@@ -47,11 +48,15 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.IOException
@@ -841,6 +846,7 @@ private fun AnalystApp() {
                         isCompleted = analysisSnapshot?.status == "completed",
                         progress = analysisProgress,
                         stage = analysisStage,
+                        timing = analysisSnapshot?.timing,
                         error = analysisError,
                         hasTranscript = transcription != null,
                         sceneAnalysis = sceneAnalysis,
@@ -897,6 +903,8 @@ private fun AnalystApp() {
                         selectedName = selectedName,
                         videoUri = selectedVideo,
                         durationMs = inspection?.durationMs,
+                        finalAnalysisElapsedMs = analysisSnapshot?.takeIf { it.status == "completed" }
+                            ?.timing?.let { it.totalElapsedMs(SystemClock.elapsedRealtime()) },
                         clipExportProgress = clipExportProgress,
                         clipExportMessage = clipExportMessage,
                         clipExportError = clipExportError,
@@ -1495,6 +1503,7 @@ private fun AnalysisScreen(
     isCompleted: Boolean,
     progress: Float,
     stage: String,
+    timing: AnalysisTiming?,
     error: String?,
     hasTranscript: Boolean,
     sceneAnalysis: SceneAnalysisResult?,
@@ -1503,6 +1512,32 @@ private fun AnalysisScreen(
     onCancelAnalysis: () -> Unit,
     onOpenModels: () -> Unit
 ) {
+    // The display only samples the clock. All actual timing state belongs to
+    // the foreground analysis job, never to a LazyColumn item or Activity.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var displayClockMs by remember(timing?.startedAtMs) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(lifecycle, isRunning, timing?.startedAtMs) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            displayClockMs = SystemClock.elapsedRealtime()
+            if (isRunning && timing != null) {
+                while (isActive) {
+                    delay(1000L)
+                    displayClockMs = SystemClock.elapsedRealtime()
+                }
+            }
+        }
+    }
+
+    fun phaseStatus(phase: AnalysisPhase): String = when {
+        timing?.activePhase == phase && isCancelling -> "CANCELLING"
+        timing?.activePhase == phase && isRunning -> "RUNNING"
+        timing?.activePhase == phase && !isCompleted -> "STOPPED"
+        timing?.completedPhaseMs?.containsKey(phase) == true || isCompleted -> "DONE"
+        else -> "WAITING"
+    }
+
+    fun elapsedFor(phase: AnalysisPhase): Long? = timing?.phaseElapsedMs(phase, displayClockMs)
+
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(20.dp),
@@ -1562,6 +1597,12 @@ private fun AnalysisScreen(
                 Text("ANALYSIS PROGRESS", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
                 Text("${(progress * 100).toInt()}%", color = BlueBright, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
             }
+            timing?.let { jobTiming ->
+                Text(
+                    "Elapsed time: " + formatAnalysisDuration(jobTiming.totalElapsedMs(displayClockMs)),
+                    color = BlueBright, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                )
+            }
             Spacer(Modifier.height(10.dp))
             LinearProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
@@ -1583,59 +1624,17 @@ private fun AnalysisScreen(
         item {
             Text("PROCESSING STAGES", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp)
             Spacer(Modifier.height(8.dp))
-            val activeStep = when {
-                !isRunning || isCancelling -> 0
-                stage.contains("Preparing audio", ignoreCase = true) -> 2
-                stage.contains("Recognising speech", ignoreCase = true) -> 3
-                stage.contains("Detecting visual scene", ignoreCase = true) -> 4
-                stage.contains("Recognising objects", ignoreCase = true) -> 5
-                stage.contains("Generating Shorts", ignoreCase = true) -> 6
-                progress >= 0.98f -> 6
-                progress >= 0.80f -> 5
-                progress >= 0.70f -> 4
-                progress >= 0.25f -> 3
-                else -> 2
-            }
-            val stageDurations = remember { mutableStateMapOf<String, Long>() }
-            var activeStageElapsed by remember { mutableStateOf(0L) }
-            LaunchedEffect(stage) {
-                if (stage.equals("Starting analysis", ignoreCase = true)) {
-                    stageDurations.clear()
-                    activeStageElapsed = 0L
-                }
-            }
-            val activeStageTitle = when (activeStep) {
-                2 -> "Audio preparation"
-                3 -> "Speech recognition"
-                4 -> "Scene change detection"
-                5 -> "Visual content recognition"
-                6 -> "Shorts & story generation"
-                else -> null
-            }
-            LaunchedEffect(activeStageTitle, isRunning) {
-                if (isRunning && activeStageTitle != null) {
-                    val startedAt = System.currentTimeMillis() - (stageDurations[activeStageTitle] ?: 0L) * 1000L
-                    try {
-                        while (true) {
-                            activeStageElapsed = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(0L)
-                            delay(1000)
-                        }
-                    } finally {
-                        stageDurations[activeStageTitle] = activeStageElapsed
-                    }
-                }
-            }
-            fun elapsedFor(title: String): Long? = when {
-                isRunning && activeStageTitle == title -> activeStageElapsed
-                stageDurations.containsKey(title) -> stageDurations[title]
-                else -> null
-            }
             StageRow("01", "Video inspection", "Resolution, duration and orientation", if (inspection != null) "DONE" else "WAITING")
-            StageRow("02", "Audio preparation", "Extracting the audio track for offline processing", if (isCompleted || activeStep > 2) "DONE" else if (activeStep == 2) "RUNNING" else "WAITING", elapsedFor("Audio preparation"))
-            StageRow("03", "Speech recognition", "Transcribing dialogue and creating timestamps", if (isCompleted || activeStep > 3) "DONE" else if (activeStep == 3) "RUNNING" else "WAITING", elapsedFor("Speech recognition"))
-            StageRow("04", "Scene change detection", "Scanning frames for visual transitions", if (isCompleted || activeStep > 4) "DONE" else if (activeStep == 4) "RUNNING" else "WAITING", elapsedFor("Scene change detection"))
-            StageRow("05", "Visual content recognition", "Recognising objects and visual categories on device", if (isCompleted || activeStep > 5) "DONE" else if (activeStep == 5) "RUNNING" else "WAITING", elapsedFor("Visual content recognition"))
-            StageRow("06", "Shorts & story generation", "Building clip candidates and story suggestions", if (isCompleted) "DONE" else if (activeStep == 6) "RUNNING" else "WAITING", elapsedFor("Shorts & story generation"))
+            StageRow("02", "Audio preparation", "Verifying the speech model and extracting audio",
+                phaseStatus(AnalysisPhase.PREPARATION), elapsedFor(AnalysisPhase.PREPARATION))
+            StageRow("03", "Speech recognition", "Transcribing dialogue and creating timestamps",
+                phaseStatus(AnalysisPhase.SPEECH), elapsedFor(AnalysisPhase.SPEECH))
+            StageRow("04", "Scene change detection", "Scanning frames for visual transitions",
+                phaseStatus(AnalysisPhase.SCENES), elapsedFor(AnalysisPhase.SCENES))
+            StageRow("05", "Visual content recognition", "Recognising objects and visual categories on device",
+                phaseStatus(AnalysisPhase.VISUAL), elapsedFor(AnalysisPhase.VISUAL))
+            StageRow("06", "Shorts & story generation", "Building clip candidates and story suggestions",
+                phaseStatus(AnalysisPhase.STORY), elapsedFor(AnalysisPhase.STORY))
         }
         item {
             Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(15.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1676,6 +1675,7 @@ private fun ResultsScreen(
     selectedName: String,
     videoUri: Uri?,
     durationMs: Long?,
+    finalAnalysisElapsedMs: Long?,
     clipExportProgress: Float,
     clipExportMessage: String?,
     clipExportError: String?,
@@ -1742,6 +1742,11 @@ private fun ResultsScreen(
                 Spacer(Modifier.height(7.dp))
                 Text(if (hasVideo) selectedName else "No video analysed yet", color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(if (transcription != null) "Local analysis results ready for creator review" else if (hasVideo) "Selected video • Analysis not yet completed" else "Choose a video to prepare your first results package.", color = Muted, fontSize = 12.sp)
+                if (finalAnalysisElapsedMs != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Total analysis time: " + formatAnalysisDuration(finalAnalysisElapsedMs),
+                        color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
         item {
@@ -2144,7 +2149,7 @@ private fun EmptyCard(title: String, subtitle: String) {
 }
 
 @Composable
-private fun StageRow(number: String, title: String, detail: String, status: String, elapsedSeconds: Long? = null) {
+private fun StageRow(number: String, title: String, detail: String, status: String, elapsedMs: Long? = null) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2158,23 +2163,22 @@ private fun StageRow(number: String, title: String, detail: String, status: Stri
             Text(detail, color = Muted, fontSize = 10.sp)
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.widthIn(min = 38.dp)) {
-            if (elapsedSeconds != null) {
-                val minutes = elapsedSeconds / 60L
-                val seconds = elapsedSeconds % 60L
-                Text(String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds), color = if (status == "RUNNING") Color(0xFFFFC247) else Color(0xFF35D07F), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            } else if (status == "RUNNING") {
-                Text("00:00", color = Color(0xFFFFC247), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            if (elapsedMs != null) {
+                Text(formatAnalysisDuration(elapsedMs),
+                    color = if (status == "DONE") Color(0xFF35D07F) else Color(0xFFFFC247),
+                    fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
             when (status) {
                 "DONE" -> Box(
                     Modifier.size(25.dp).background(Color(0xFF123D2B), CircleShape),
                     contentAlignment = Alignment.Center
                 ) { Text("✓", color = Color(0xFF35D07F), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold) }
-                "RUNNING" -> CircularProgressIndicator(
+                "RUNNING", "CANCELLING" -> CircularProgressIndicator(
                     modifier = Modifier.size(22.dp),
                     color = Color(0xFFFFC247),
                     strokeWidth = 2.5.dp
                 )
+                "STOPPED" -> Text("STOPPED", color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                 else -> Box(Modifier.size(9.dp).background(Color(0xFF526176), CircleShape))
             }
         }
