@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.AtomicFile
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -21,6 +22,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,7 +45,8 @@ data class AnalysisJobSnapshot(
     val shorts: List<ShortsCandidate> = emptyList(),
     val visualLabels: List<VisualLabel> = emptyList(),
     val story: StorySuggestions? = null,
-    val operationId: String = ""
+    val operationId: String = "",
+    val timing: AnalysisTiming? = null
 ) {
     val isBusy: Boolean get() = AnalysisRunPolicy.isBusy(status)
 }
@@ -64,6 +68,17 @@ object AnalysisJobStore {
             .put("stage", snapshot.stage)
             .put("progress", snapshot.progress.toDouble())
             .put("error", snapshot.error ?: JSONObject.NULL)
+        snapshot.timing?.let { timing ->
+            val durations = JSONObject()
+            timing.completedPhaseMs.forEach { (phase, duration) -> durations.put(phase.name, duration) }
+            json.put("timing", JSONObject()
+                .put("startedAtMs", timing.startedAtMs)
+                .put("checkpointAtMs", timing.checkpointAtMs)
+                .put("activePhase", timing.activePhase?.name ?: JSONObject.NULL)
+                .put("phaseStartedAtMs", timing.phaseStartedAtMs ?: JSONObject.NULL)
+                .put("completedPhaseMs", durations)
+                .put("finishedAtMs", timing.finishedAtMs ?: JSONObject.NULL))
+        }
         snapshot.transcription?.let { transcript ->
             val captions = JSONArray()
             transcript.segments.forEach { captions.put(JSONObject().put("start", it.startMs).put("end", it.endMs).put("text", it.text)) }
@@ -166,8 +181,32 @@ object AnalysisJobStore {
             progress = json.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
             error = json.optString("error").takeUnless { it == "null" || it.isBlank() },
             transcription = transcript, scenes = scene, shorts = shorts,
-            visualLabels = visualLabels, story = story, operationId = json.optString("operationId")
+            visualLabels = visualLabels, story = story, operationId = json.optString("operationId"),
+            timing = json.optJSONObject("timing")?.let(::readTiming)
         )
+    }.getOrNull()
+
+    // Older installs did not save timings. Keep their other saved results
+    // intact rather than inventing durations from their current progress.
+    private fun readTiming(json: JSONObject): AnalysisTiming? = runCatching {
+        val start = json.getLong("startedAtMs")
+        val checkpoint = json.getLong("checkpointAtMs")
+        val active = if (json.isNull("activePhase")) null else AnalysisPhase.valueOf(json.getString("activePhase"))
+        val phaseStart = if (json.isNull("phaseStartedAtMs")) null else json.getLong("phaseStartedAtMs")
+        val finished = if (json.isNull("finishedAtMs")) null else json.getLong("finishedAtMs")
+        require(start >= 0L && checkpoint >= start)
+        require((active == null) == (phaseStart == null))
+        require(phaseStart == null || phaseStart in start..checkpoint)
+        require(finished == null || finished == checkpoint)
+        val durationsJson = json.optJSONObject("completedPhaseMs") ?: JSONObject()
+        val durations = AnalysisPhase.entries.mapNotNull { phase ->
+            if (durationsJson.has(phase.name)) {
+                val duration = durationsJson.getLong(phase.name)
+                require(duration in 0L..(checkpoint - start))
+                phase to duration
+            } else null
+        }.toMap()
+        AnalysisTiming(start, checkpoint, active, phaseStart, durations, finished)
     }.getOrNull()
 }
 
@@ -213,13 +252,27 @@ class AnalysisForegroundService : Service() {
                     startAsForeground()
                     run.notifyCancelling = { runCatching { updateNotification("Cancelling analysis…", null, true) } }
                     if (run.cancellation.isRequested) updateNotification("Cancelling analysis…", null, true)
+                    // Persist a recovery point even when a long native speech
+                    // chunk doesn't report progress. UI ticks never write disk.
+                    run.checkpointJob = serviceScope.launch {
+                        while (isActive) {
+                            delay(TIMING_CHECKPOINT_MS)
+                            synchronized(stateLock) {
+                                if (activeRun === run && run.snapshot.isBusy) {
+                                    val previous = run.snapshot
+                                    val timing = previous.timing?.checkpoint(SystemClock.elapsedRealtime())
+                                    if (timing != previous.timing) updateRunSnapshot(this@AnalysisForegroundService, run, previous.copy(timing = timing))
+                                }
+                            }
+                        }
+                    }
                     run.job = serviceScope.launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
                             run.cancellation.check()
                             val snapshot = run.snapshot
                             result = AnalysisRunner(applicationContext, run.cancellation).analyse(
                                 Uri.parse(snapshot.sourceUri), snapshot.durationMs, snapshot.modelId,
-                                onStage = { stage -> publishProgress(run, stage = stage) },
+                                onStage = { phase, stage -> publishProgress(run, phase = phase, stage = stage) },
                                 onProgress = { progress -> publishProgress(run, progress = progress) }
                             )
                         } catch (_: CancellationException) {
@@ -242,15 +295,22 @@ class AnalysisForegroundService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun publishProgress(run: ActiveAnalysis, stage: String? = null, progress: Float? = null) {
+    private fun publishProgress(
+        run: ActiveAnalysis,
+        phase: AnalysisPhase? = null,
+        stage: String? = null,
+        progress: Float? = null
+    ) {
         synchronized(stateLock) {
             if (activeRun !== run || run.snapshot.status != "running" || run.cancellation.isRequested) return
             val previous = run.snapshot
             val nextProgress = progress?.coerceIn(0f, 1f) ?: previous.progress
             val nextStage = stage ?: previous.stage
             val percent = (nextProgress * 100).toInt()
-            if (stage == null && percent == (previous.progress * 100).toInt()) return
-            val next = previous.copy(stage = nextStage, progress = nextProgress)
+            if (phase == null && stage == null && percent == (previous.progress * 100).toInt()) return
+            val now = SystemClock.elapsedRealtime()
+            val timing = previous.timing?.let { if (phase != null) it.enterPhase(phase, now) else it.checkpoint(now) }
+            val next = previous.copy(stage = nextStage, progress = nextProgress, timing = timing)
             updateRunSnapshot(this, run, next)
             runCatching { updateNotification(nextStage, percent, true) }
         }
@@ -260,7 +320,9 @@ class AnalysisForegroundService : Service() {
         val terminal = synchronized(stateLock) {
             if (activeRun !== run) return
             val previous = run.snapshot
-            val snapshot = when (AnalysisRunPolicy.terminalStatus(run.cancellation.isRequested, result != null)) {
+            val terminalStatus = AnalysisRunPolicy.terminalStatus(run.cancellation.isRequested, result != null)
+            val finishedTiming = previous.timing?.finish(SystemClock.elapsedRealtime(), succeeded = terminalStatus == "completed")
+            val snapshot = when (terminalStatus) {
                 "cancelled" -> cancelledSnapshot(previous, "Analysis cancelled")
                 "completed" -> previous.copy(
                     status = "completed", stage = "Analysis complete", progress = 1f,
@@ -271,14 +333,18 @@ class AnalysisForegroundService : Service() {
                 else -> previous.copy(status = "failed", stage = "Analysis failed",
                     error = failure ?: "Analysis ended unexpectedly.")
             }
-            updateRunSnapshot(this, run, snapshot)
-            terminalFallback = snapshot // survives a failed disk write for this process
+            val finalSnapshot = snapshot.copy(timing = finishedTiming)
+            run.checkpointJob?.cancel()
+            updateRunSnapshot(this, run, finalSnapshot)
+            terminalFallback = finalSnapshot // survives a failed disk write for this process
             activeRun = null
-            snapshot
+            finalSnapshot
         }
         run.notifyCancelling = null
         serviceRun = null
-        runCatching { updateNotification(terminal.stage, if (terminal.status == "completed") 100 else null, false) }
+        val finalElapsed = terminal.timing?.totalElapsedMs(SystemClock.elapsedRealtime())
+        val finalNotification = terminal.stage + (finalElapsed?.let { " • " + formatAnalysisDuration(it) } ?: "")
+        runCatching { updateNotification(finalNotification, if (terminal.status == "completed") 100 else null, false) }
         runCatching {
             postResultAlert(terminal.stage, when (terminal.status) {
                 "completed" -> "Your video analysis is ready to review."
@@ -327,6 +393,15 @@ class AnalysisForegroundService : Service() {
             .setOngoing(ongoing)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (ongoing) {
+            serviceRun?.snapshot?.timing?.let { timing ->
+                // Android renders the live notification chronometer itself.
+                val elapsed = timing.totalElapsedMs(SystemClock.elapsedRealtime())
+                builder.setWhen(System.currentTimeMillis() - elapsed)
+                    .setShowWhen(true)
+                    .setUsesChronometer(true)
+            }
+        }
         if (progress != null) builder.setProgress(100, progress.coerceIn(0, 100), false)
         if (ongoing && serviceRun?.snapshot?.status != "cancelling")
             builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelIntent)
@@ -384,6 +459,7 @@ class AnalysisForegroundService : Service() {
     private class ActiveAnalysis(@Volatile var snapshot: AnalysisJobSnapshot) {
         val cancellation = AnalysisCancellation()
         var job: Job? = null
+        var checkpointJob: Job? = null
         var notifyCancelling: (() -> Unit)? = null
     }
 
@@ -395,6 +471,7 @@ class AnalysisForegroundService : Service() {
         private const val ALERT_CHANNEL_ID = "oaflix_analysis_alerts"
         private const val NOTIFICATION_ID = 4107
         private const val RESULT_NOTIFICATION_ID = 4108
+        private const val TIMING_CHECKPOINT_MS = 10_000L
 
         // This service runs in the same process as MainActivity. A real live
         // operation, not a JSON status left behind by a crash, is authoritative.
@@ -425,6 +502,7 @@ class AnalysisForegroundService : Service() {
             val saved = AnalysisJobStore.load(context)
             if (saved != null && AnalysisRunPolicy.restoreAfterInterruption(saved.status) != saved.status) {
                 val recovered = cancelledSnapshot(saved, "Previous analysis was interrupted. Ready to restart.")
+                    .copy(timing = saved.timing?.interrupted())
                 terminalFallback = recovered
                 runCatching { AnalysisJobStore.save(context, recovered) }
             }
@@ -442,7 +520,10 @@ class AnalysisForegroundService : Service() {
 
         fun start(context: Context, initial: AnalysisJobSnapshot): AnalysisJobSnapshot = synchronized(stateLock) {
             check(activeRun == null) { "An analysis is still running or cancelling." }
-            val snapshot = initial.copy(operationId = UUID.randomUUID().toString())
+            val snapshot = initial.copy(
+                operationId = UUID.randomUUID().toString(),
+                timing = AnalysisTiming.start(SystemClock.elapsedRealtime())
+            )
             val run = ActiveAnalysis(snapshot)
             AnalysisJobStore.save(context, snapshot)
             terminalFallback = null
@@ -453,7 +534,8 @@ class AnalysisForegroundService : Service() {
             try {
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
             } catch (failure: Exception) {
-                val failed = snapshot.copy(status = "failed", stage = "Analysis could not start", error = failure.message)
+                val failed = snapshot.copy(status = "failed", stage = "Analysis could not start", error = failure.message,
+                    timing = snapshot.timing?.finish(SystemClock.elapsedRealtime(), succeeded = false))
                 updateRunSnapshot(context, run, failed)
                 terminalFallback = failed
                 activeRun = null
@@ -472,7 +554,8 @@ class AnalysisForegroundService : Service() {
             }
             if (expectedId != null && expectedId != run.snapshot.operationId) return@synchronized run.snapshot
             if (!run.cancellation.isRequested) {
-                val cancelling = run.snapshot.copy(status = "cancelling", stage = "Cancelling analysis…")
+                val cancelling = run.snapshot.copy(status = "cancelling", stage = "Cancelling analysis…",
+                    timing = run.snapshot.timing?.checkpoint(SystemClock.elapsedRealtime()))
                 updateRunSnapshot(context, run, cancelling)
                 run.cancellation.request()
                 run.notifyCancelling?.invoke()

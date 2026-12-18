@@ -33,12 +33,12 @@ class AnalysisRunner(context: Context, private val cancellation: AnalysisCancell
         source: Uri,
         durationMs: Long,
         modelId: String,
-        onStage: (String) -> Unit = {},
+        onStage: (AnalysisPhase, String) -> Unit = { _, _ -> },
         onProgress: (Float) -> Unit = {}
     ): VideoAnalysisResult = withContext(Dispatchers.IO) {
         cancellation.check()
         coroutineContext.ensureActive()
-        onStage("Verifying offline speech model")
+        onStage(AnalysisPhase.PREPARATION, "Verifying offline speech model")
         val model = models.verifiedModelFile(modelId)
             ?: throw IllegalStateException("Download a Whisper model before starting analysis.")
         cancellation.check()
@@ -47,28 +47,28 @@ class AnalysisRunner(context: Context, private val cancellation: AnalysisCancell
         val job = workspace.beginJob(source)
         try {
             coroutineContext.ensureActive()
-            onStage("Preparing audio")
+            onStage(AnalysisPhase.PREPARATION, "Preparing audio")
             val wav = AudioToWavConverter.convert(appContext, source, job) { progress ->
                 onProgress(progress.coerceIn(0f, 1f) * 0.25f)
             }
             coroutineContext.ensureActive()
-            onStage("Recognising speech offline")
+            onStage(AnalysisPhase.SPEECH, "Recognising speech offline")
             val transcript = recognizer.transcribe(wav, model, null) { progress ->
                 onProgress(0.25f + progress.coerceIn(0f, 1f) * 0.45f)
             }
             coroutineContext.ensureActive()
-            onStage("Detecting visual scene changes")
+            onStage(AnalysisPhase.SCENES, "Detecting visual scene changes")
             val scenes = sceneAnalyzer.analyse(source, durationMs) { progress ->
                 onProgress(0.70f + progress.coerceIn(0f, 1f) * 0.10f)
             }
             coroutineContext.ensureActive()
-            onStage("Recognising objects and visual content on device")
+            onStage(AnalysisPhase.VISUAL, "Recognising objects and visual content on device")
             val labels = visualAnalyzer.analyse(source, durationMs) { progress ->
                 onProgress(0.80f + progress.coerceIn(0f, 1f) * 0.18f)
             }
             coroutineContext.ensureActive()
             cancellation.check()
-            onStage("Generating Shorts candidates and story suggestions")
+            onStage(AnalysisPhase.STORY, "Generating Shorts candidates and story suggestions")
             val shorts = ShortsCandidateSuggester.suggest(transcript.segments)
             val story = StorySuggestionEngine.suggest(transcript, labels)
             coroutineContext.ensureActive()
