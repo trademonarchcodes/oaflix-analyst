@@ -180,11 +180,22 @@ private fun readEditStory(raw: String): Triple<StorySuggestions?, String, String
         (0 until visual.length()).map { visual.optString(it) }), genres, keywords)
 }
 
-private fun editCaptionJson(segment: SubtitleSegment): String = JSONObject()
-    .put("start", segment.startMs).put("end", segment.endMs).put("text", segment.text).toString()
+private data class AnalystCaptionDraft(val start: String, val end: String, val text: String) {
+    fun validSegment(): SubtitleSegment? {
+        val a = start.toLongOrNull() ?: return null
+        val b = end.toLongOrNull() ?: return null
+        return if (a >= 0 && b > a && text.isNotBlank()) SubtitleSegment(a, b, text) else null
+    }
+    companion object {
+        fun from(segment: SubtitleSegment) = AnalystCaptionDraft(segment.startMs.toString(), segment.endMs.toString(), segment.text)
+    }
+}
 
-private fun readEditCaption(raw: String): SubtitleSegment = JSONObject(raw).let {
-    SubtitleSegment(it.getLong("start"), it.getLong("end"), it.getString("text"))
+private fun editCaptionJson(segment: AnalystCaptionDraft): String = JSONObject()
+    .put("start", segment.start).put("end", segment.end).put("text", segment.text).toString()
+
+private fun readEditCaption(raw: String): AnalystCaptionDraft = JSONObject(raw).let {
+    AnalystCaptionDraft(it.optString("start"), it.optString("end"), it.optString("text"))
 }
 
 private fun editShortsJson(start: String, end: String, vertical: Boolean): String =
@@ -258,7 +269,8 @@ private fun AnalystApp() {
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     var selectedModelId by remember { mutableStateOf<String?>(null) }
     var transcription by remember { mutableStateOf<TranscriptionResult?>(null) }
-    var editedSegments by remember { mutableStateOf<List<SubtitleSegment>>(emptyList()) }
+    var captionDrafts by remember { mutableStateOf<List<AnalystCaptionDraft>>(emptyList()) }
+    val editedSegments = remember(captionDrafts) { captionDrafts.mapNotNull { it.validSegment() } }
     var sceneAnalysis by remember { mutableStateOf<SceneAnalysisResult?>(null) }
     var shortsCandidates by remember { mutableStateOf<List<ShortsCandidate>>(emptyList()) }
     var visualLabels by remember { mutableStateOf<List<VisualLabel>>(emptyList()) }
@@ -309,8 +321,8 @@ private fun AnalystApp() {
             }
             key.startsWith("caption:") -> {
                 val index = key.substringAfter(":").toIntOrNull()
-                if (index != null && index in editedSegments.indices) {
-                    editedSegments = editedSegments.toMutableList().also { it[index] = readEditCaption(value) }
+                if (index != null && index in captionDrafts.indices) {
+                    captionDrafts = captionDrafts.toMutableList().also { it[index] = readEditCaption(value) }
                 }
             }
         }
@@ -321,8 +333,9 @@ private fun AnalystApp() {
         try {
             val original = transcription?.segments.orEmpty()
             val changed = JSONArray()
-            editedSegments.forEachIndexed { index, segment ->
-                if (original.getOrNull(index) != segment) changed.put(JSONObject().put("index", index).put("value", editCaptionJson(segment)))
+            captionDrafts.forEachIndexed { index, segment ->
+                if (original.getOrNull(index)?.let { AnalystCaptionDraft.from(it) } != segment)
+                    changed.put(JSONObject().put("index", index).put("value", editCaptionJson(segment)))
             }
             val payload = JSONObject()
                 .put("story", editStoryJson(storySuggestions, genreText, keywordText))
@@ -377,7 +390,7 @@ private fun AnalystApp() {
         storySuggestions = snapshot.story
         genreText = snapshot.story?.genres?.joinToString(", ").orEmpty()
         keywordText = snapshot.story?.keywords?.joinToString(", ").orEmpty()
-        editedSegments = snapshot.transcription?.segments.orEmpty()
+        captionDrafts = snapshot.transcription?.segments.orEmpty().map { AnalystCaptionDraft.from(it) }
         shortsStartText = snapshot.shorts.firstOrNull()?.startMs?.toString() ?: "0"
         shortsEndText = snapshot.shorts.firstOrNull()?.endMs?.toString() ?: "0"
         val raw = editorPrefs.getString(key, null) ?: return
@@ -386,13 +399,13 @@ private fun AnalystApp() {
             if (data.has("story")) applyEditValue("story", data.getString("story"))
             if (data.has("shorts")) applyEditValue("shorts", data.getString("shorts"))
             val captions = data.optJSONArray("captions") ?: JSONArray()
-            val restored = editedSegments.toMutableList()
+            val restored = captionDrafts.toMutableList()
             for (i in 0 until captions.length()) {
                 val item = captions.getJSONObject(i)
                 val index = item.getInt("index")
                 if (index in restored.indices) restored[index] = readEditCaption(item.getString("value"))
             }
-            editedSegments = restored
+            captionDrafts = restored
             fun history(key: String): List<AnalystEditChange> {
                 val array = data.optJSONArray(key) ?: JSONArray()
                 return (0 until array.length()).map { AnalystEditChange.parse(array.getJSONObject(it)) }.takeLast(150)
@@ -616,7 +629,7 @@ private fun AnalystApp() {
             if (snapshot.status == "completed") {
                 restoreEditor(snapshot, email)
             } else if (activeDraftKey == null) {
-                editedSegments = snapshot.transcription?.segments.orEmpty()
+                captionDrafts = snapshot.transcription?.segments.orEmpty().map { AnalystCaptionDraft.from(it) }
                 storySuggestions = snapshot.story
             }
         }
@@ -656,7 +669,7 @@ private fun AnalystApp() {
             inspection = null
             inspectionError = null
             transcription = null
-            editedSegments = emptyList()
+            captionDrafts = emptyList()
             sceneAnalysis = null
             shortsCandidates = emptyList()
             visualLabels = emptyList()
@@ -861,8 +874,9 @@ private fun AnalystApp() {
                             recordEdit("shorts", editShortsJson(shortsStartText, shortsEndText, cropVertical), editShortsJson(start, end, crop))
                         },
                         editedSegments = editedSegments,
+                        captionDrafts = captionDrafts,
                         onEditSegment = { index, segment ->
-                            editedSegments.getOrNull(index)?.let { before ->
+                            captionDrafts.getOrNull(index)?.let { before ->
                                 recordEdit("caption:$index", editCaptionJson(before), editCaptionJson(segment))
                             }
                         },
@@ -874,8 +888,16 @@ private fun AnalystApp() {
                         onRedo = { navigateEditHistory(true) },
                         onSave = { persistEdits(explicit = true) },
                         onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
-                        onExportSrt = { exportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".srt") },
-                        onExportVtt = { vttExportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".vtt") }
+                        onExportSrt = {
+                            if (captionDrafts.any { it.text.isNotBlank() && it.validSegment() == null }) editSaveStatus = "Fix invalid caption timestamps before exporting."
+                            else if (editedSegments.isEmpty()) editSaveStatus = "There are no non-empty captions to export."
+                            else { persistEdits(); exportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".srt") }
+                        },
+                        onExportVtt = {
+                            if (captionDrafts.any { it.text.isNotBlank() && it.validSegment() == null }) editSaveStatus = "Fix invalid caption timestamps before exporting."
+                            else if (editedSegments.isEmpty()) editSaveStatus = "There are no non-empty captions to export."
+                            else { persistEdits(); vttExportLauncher.launch(selectedName.substringBeforeLast('.', selectedName) + ".vtt") }
+                        }
                     )
                     Screen.SETTINGS -> AnalystSettingsScreen(
                         updateVersion = analystUpdateVersion,
@@ -936,7 +958,7 @@ private fun AnalystApp() {
                             clearEditorSession()
                             analysisSnapshot = null
                             transcription = null
-                            editedSegments = emptyList()
+                            captionDrafts = emptyList()
                             storySuggestions = null
                             restoredSourceUri = null
                             selectedVideo = null
@@ -1545,7 +1567,8 @@ private fun ResultsScreen(
     cropVertical: Boolean,
     onShortsChange: (String, String, Boolean) -> Unit,
     editedSegments: List<SubtitleSegment>,
-    onEditSegment: (Int, SubtitleSegment) -> Unit,
+    captionDrafts: List<AnalystCaptionDraft>,
+    onEditSegment: (Int, AnalystCaptionDraft) -> Unit,
     canSaveEdits: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
@@ -1634,7 +1657,7 @@ private fun ResultsScreen(
                                 Text(segment.text, color = White, fontSize = 12.sp)
                             }
                         }
-                        if (transcription.segments.size > 80) Text("Showing first 80 captions. All captions are included in exports.", color = Muted, fontSize = 10.sp)
+                        if (editedSegments.size > 80) Text("Showing first 80 captions. All valid captions are included in exports.", color = Muted, fontSize = 10.sp)
                         Button(onClick = onExportSrt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT SRT") }
                         OutlinedButton(onClick = onExportVtt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT WEBVTT", color = BlueBright) }
                     }
@@ -1721,8 +1744,8 @@ private fun ResultsScreen(
             }
         }
         if (tab == "Edit" && transcription != null) {
-            items(editedSegments.size, key = { index -> "caption-$index" }) { index ->
-                SubtitleEditorRow(index = index, segment = editedSegments[index], onChange = { onEditSegment(index, it) })
+            items(captionDrafts.size, key = { index -> "caption-$index" }) { index ->
+                SavedCaptionEditor(index = index, caption = captionDrafts[index], onChange = { onEditSegment(index, it) })
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1754,9 +1777,33 @@ private fun ResultsScreen(
                 OutlinedButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.weight(1f)) { Text("↷ Redo", fontSize = 12.sp) }
                 Button(onClick = onSave, modifier = Modifier.weight(1f)) { Text("Save", fontSize = 12.sp) }
             }
-            Text(editSaveStatus, color = if (editSaveStatus.contains("failed")) Color(0xFFFF9B9B) else Muted, fontSize = 11.sp)
+            Text(editSaveStatus, color = if (editSaveStatus.contains("failed", true) || editSaveStatus.startsWith("Fix") || editSaveStatus.startsWith("There are no")) Color(0xFFFF9B9B) else Muted, fontSize = 11.sp)
         }
     }
+    }
+}
+
+@Composable
+private fun SavedCaptionEditor(index: Int, caption: AnalystCaptionDraft, onChange: (AnalystCaptionDraft) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(13.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text("CAPTION ${index + 1}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = caption.start, onValueChange = { onChange(caption.copy(start = it.filter(Char::isDigit))) },
+                modifier = Modifier.weight(1f), label = { Text("Start (ms)") }, singleLine = true)
+            OutlinedTextField(value = caption.end, onValueChange = { onChange(caption.copy(end = it.filter(Char::isDigit))) },
+                modifier = Modifier.weight(1f), label = { Text("End (ms)") }, singleLine = true)
+        }
+        OutlinedTextField(value = caption.text, onValueChange = { onChange(caption.copy(text = it)) },
+            modifier = Modifier.fillMaxWidth(), label = { Text("Subtitle text") }, minLines = 2)
+        if (caption.text.isBlank()) {
+            Text("Empty caption saved as a draft; it will be skipped on export.", color = Muted, fontSize = 10.sp)
+        } else if (caption.validSegment() == null) {
+            Text("Draft saved. Enter valid timestamps with the end after the start before exporting.",
+                color = Color(0xFFFF9B9B), fontSize = 10.sp)
+        }
     }
 }
 
