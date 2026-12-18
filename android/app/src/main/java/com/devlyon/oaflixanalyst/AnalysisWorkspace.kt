@@ -2,7 +2,8 @@ package com.devlyon.oaflixanalyst
 
 import android.content.Context
 import android.net.Uri
-import android.media.MediaMetadataRetriever
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -25,34 +26,50 @@ data class VideoInspection(
 
 object VideoInspector {
     fun inspect(context: Context, source: Uri): VideoInspection {
-        val mimeType = context.contentResolver.getType(source)
-        context.contentResolver.openFileDescriptor(source, "r")?.use { }
-            ?: throw IOException("The selected video cannot be opened.")
-
-        val retriever = MediaMetadataRetriever()
+        // MediaExtractor reads container/track headers; it never creates a
+        // MediaCodec or loads a movie into memory to decode a preview frame.
+        val extractor = MediaExtractor()
         try {
-            retriever.setDataSource(context, source)
-            val rawWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                ?.toIntOrNull() ?: throw IOException("Video width could not be read.")
-            val rawHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                ?.toIntOrNull() ?: throw IOException("Video height could not be read.")
-            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull() ?: throw IOException("Video duration could not be read.")
-            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
-                ?.toIntOrNull() ?: 0
-            val normalisedRotation = ((rotation % 360) + 360) % 360
-            val swapsDimensions = normalisedRotation == 90 || normalisedRotation == 270
-            return VideoInspection(
-                mimeType = mimeType,
-                width = if (swapsDimensions) rawHeight else rawWidth,
-                height = if (swapsDimensions) rawWidth else rawHeight,
-                durationMs = duration,
-                rotationDegrees = normalisedRotation
+            extractor.setDataSource(context, source, null)
+            var videoFormat: MediaFormat? = null
+            var longestDurationUs = 0L
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME)
+                if (videoFormat == null && mime?.startsWith("video/") == true) videoFormat = format
+                if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    longestDurationUs = maxOf(longestDurationUs, format.getLong(MediaFormat.KEY_DURATION))
+                }
+            }
+            val format = videoFormat ?: throw IOException("No video track was found.")
+            val width = format.getInteger(MediaFormat.KEY_WIDTH)
+            val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+            val rotation = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
+            val trackDurationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
+            return inspectionFromTrack(
+                context.contentResolver.getType(source) ?: format.getString(MediaFormat.KEY_MIME),
+                width, height, if (trackDurationUs > 0) trackDurationUs else longestDurationUs, rotation
             )
         } finally {
-            retriever.release()
+            extractor.release()
         }
     }
+}
+
+internal fun inspectionFromTrack(
+    mimeType: String?, rawWidth: Int, rawHeight: Int, durationUs: Long, rotation: Int
+): VideoInspection {
+    if (rawWidth <= 0 || rawHeight <= 0) throw IOException("Video resolution could not be read.")
+    if (durationUs < 1000L) throw IOException("Video duration could not be read.")
+    val normalisedRotation = ((rotation % 360) + 360) % 360
+    val swapsDimensions = normalisedRotation == 90 || normalisedRotation == 270
+    return VideoInspection(
+        mimeType = mimeType,
+        width = if (swapsDimensions) rawHeight else rawWidth,
+        height = if (swapsDimensions) rawWidth else rawHeight,
+        durationMs = durationUs / 1000L,
+        rotationDegrees = normalisedRotation
+    )
 }
 
 /**
