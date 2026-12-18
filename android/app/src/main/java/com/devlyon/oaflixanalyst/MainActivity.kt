@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -51,6 +52,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -217,7 +220,10 @@ private fun AnalystApp() {
     var resultTab by remember { mutableStateOf("Overview") }
     var inspection by remember { mutableStateOf<VideoInspection?>(null) }
     var inspectionError by remember { mutableStateOf<String?>(null) }
+    var selectionMessage by remember { mutableStateOf<String?>(null) }
+    val inspectionMutex = remember { Mutex() }
     val context = LocalContext.current
+    val selectionPrefs = remember(context) { context.getSharedPreferences("oaflix_analyst_selected_video", android.content.Context.MODE_PRIVATE) }
     val authPrefs = remember(context) { context.getSharedPreferences("oaflix_analyst_session", android.content.Context.MODE_PRIVATE) }
     var authSession by remember { mutableStateOf<AnalystAuthSession?>(null) }
     var authChecking by remember { mutableStateOf(true) }
@@ -609,16 +615,8 @@ private fun AnalystApp() {
                 selectedVideo = runCatching { Uri.parse(snapshot.sourceUri) }.getOrNull()
                 selectedName = snapshot.sourceName
                 if (snapshot.modelId.isNotBlank()) selectedModelId = snapshot.modelId
-                if (selectedVideo != null) {
-                    val sourceToInspect = selectedVideo!!
-                    scope.launch {
-                        val inspected = withContext(Dispatchers.IO) {
-                            runCatching { VideoInspector.inspect(context, sourceToInspect) }
-                        }
-                        inspected.onSuccess { inspection = it }
-                            .onFailure { inspectionError = it.message ?: "Saved video details could not be restored." }
-                    }
-                }
+                inspection = null
+                inspectionError = null
             }
             if (snapshot.status == "completed" && previous != null && previous.status == "completed" &&
                 previous.sourceUri == snapshot.sourceUri && previous.modelId == snapshot.modelId && activeDraftKey != null) return
@@ -633,10 +631,19 @@ private fun AnalystApp() {
                 storySuggestions = snapshot.story
             }
         }
-        AnalysisJobStore.load(context)?.let { initial ->
+        val initial = AnalysisJobStore.load(context)
+        if (initial != null) {
             applySnapshot(initial)
             if (initial.status == "running") screen = Screen.ANALYSIS
             else if (initial.status == "completed") screen = Screen.RESULTS
+        } else if (selectedVideo == null && selectionPrefs.getString("owner", null) == email) {
+            val savedUri = selectionPrefs.getString("uri", null)
+            if (!savedUri.isNullOrBlank()) {
+                selectedVideo = Uri.parse(savedUri)
+                selectedName = selectionPrefs.getString("name", "Selected video") ?: "Selected video"
+                restoredSourceUri = savedUri
+                screen = Screen.ANALYSIS
+            }
         }
         while (true) {
             delay(700)
@@ -651,23 +658,78 @@ private fun AnalystApp() {
         }
     }
 
+    // Reading container metadata is the only work triggered by selection. A new
+    // URI cancels the old effect; the mutex also prevents overlapping native
+    // metadata reads if the old provider is slow to return.
+    var inspectionAttempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(selectedVideo, authSession?.email, inspectionAttempt) {
+        val uri = selectedVideo ?: return@LaunchedEffect
+        if (authSession == null) return@LaunchedEffect
+        inspection = null
+        inspectionError = null
+        val inspected = inspectionMutex.withLock {
+            withContext(Dispatchers.IO) {
+                try {
+                    Result.success(VideoInspector.inspect(context, uri))
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Result.failure(failure)
+                }
+            }
+        }
+        if (selectedVideo == uri) {
+            inspected.onSuccess { inspection = it }
+                .onFailure {
+                    inspectionError = "Could not read video details. Retry or select another local video. " +
+                        (it.message ?: "")
+                }
+        }
+    }
+
+    // Android may recreate the Activity while DocumentsUI is in front. Hold
+    // its result until account restoration completes instead of dropping it.
+    var pendingVideoUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDurableGrant by rememberSaveable { mutableStateOf(false) }
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            // Keep a read-only grant to the original document. Never copy or delete it.
-            runCatching {
+            pendingDurableGrant = runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            persistEdits()
+            }.isSuccess
+            pendingVideoUri = uri.toString()
+        }
+    }
+    LaunchedEffect(pendingVideoUri, authSession?.email) {
+        val email = authSession?.email ?: return@LaunchedEffect
+        val uri = pendingVideoUri?.let(Uri::parse) ?: return@LaunchedEffect
+        val durableGrant = pendingDurableGrant
+        pendingVideoUri = null
+        if (analysisSnapshot?.status == "running" || clipExportJob?.isActive == true) {
+            selectionMessage = "Finish or cancel the current operation before selecting another video."
+            screen = Screen.ANALYSIS
+            return@LaunchedEffect
+        }
+        persistEdits()
+        val cleared = runCatching { AnalysisJobStore.clear(context) }
+        if (cleared.isFailure) {
+            selectionMessage = "Could not clear the previous analysis. Please try selecting again."
+            screen = Screen.ANALYSIS
+        } else {
             clearEditorSession()
-            AnalysisJobStore.clear(context)
             analysisSnapshot = null
-            restoredSourceUri = null
+            restoredSourceUri = uri.toString()
             selectedVideo = uri
             selectedName = uri.lastPathSegment?.substringAfterLast('/')?.take(48) ?: "Selected video"
+            // Store only the selected URI and label, before any native media work.
+            val prefs = selectionPrefs.edit().clear()
+            if (durableGrant) prefs.putString("owner", email).putString("uri", uri.toString()).putString("name", selectedName)
+            prefs.apply()
+            selectionMessage = if (durableGrant) null else "This file provider grants temporary access. Reselect the video if access expires."
             inspection = null
             inspectionError = null
+            inspectionAttempt++
             transcription = null
             captionDrafts = emptyList()
             sceneAnalysis = null
@@ -678,13 +740,18 @@ private fun AnalystApp() {
             analysisStage = "Ready"
             analysisError = null
             screen = Screen.ANALYSIS
-            scope.launch {
-                val inspected = withContext(Dispatchers.IO) {
-                    runCatching { VideoInspector.inspect(context, uri) }
-                }
-                inspected.onSuccess { inspection = it }
-                    .onFailure { inspectionError = it.message ?: "Video metadata could not be read." }
-            }
+        }
+    }
+
+    fun chooseVideo() {
+        if (analysisSnapshot?.status == "running" || clipExportJob?.isActive == true) {
+            selectionMessage = "Finish or cancel the current operation before selecting another video."
+            screen = Screen.ANALYSIS
+            return
+        }
+        runCatching { videoPicker.launch(arrayOf("video/*")) }.onFailure {
+            selectionMessage = "Android could not open the video picker. Please try again."
+            screen = Screen.ANALYSIS
         }
     }
 
@@ -741,7 +808,7 @@ private fun AnalystApp() {
                     Screen.HOME -> HomeScreen(
                         selectedName = if (selectedVideo == null) null else selectedName,
                         selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
-                        onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
+                        onChooseVideo = { chooseVideo() },
                         onOpenAnalysis = { screen = Screen.ANALYSIS },
                         onOpenResults = { screen = Screen.RESULTS },
                         onOpenModels = { screen = Screen.MODELS },
@@ -753,7 +820,9 @@ private fun AnalystApp() {
                         hasVideo = selectedVideo != null,
                         inspection = inspection,
                         inspectionError = inspectionError,
-                        onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
+                        selectionMessage = selectionMessage,
+                        onRetryInspection = { inspectionAttempt++ },
+                        onChooseVideo = { chooseVideo() },
                         onOpenResults = { screen = Screen.RESULTS },
                         selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
                         isModelInstalled = selectedModelId?.let { it in installedModelIds } == true,
@@ -888,7 +957,7 @@ private fun AnalystApp() {
                         onUndo = { navigateEditHistory(false) },
                         onRedo = { navigateEditHistory(true) },
                         onSave = { persistEdits(explicit = true) },
-                        onChooseVideo = { videoPicker.launch(arrayOf("video/*")) },
+                        onChooseVideo = { chooseVideo() },
                         onExportSrt = {
                             if (captionDrafts.any { it.text.isNotBlank() && it.validSegment() == null }) editSaveStatus = "Fix invalid caption timestamps before exporting."
                             else if (editedSegments.isEmpty()) editSaveStatus = "There are no non-empty captions to export."
@@ -963,6 +1032,13 @@ private fun AnalystApp() {
                             storySuggestions = null
                             restoredSourceUri = null
                             selectedVideo = null
+                            selectedName = "No video selected"
+                            inspection = null
+                            inspectionError = null
+                            selectionMessage = null
+                            pendingVideoUri = null
+                            pendingDurableGrant = false
+                            selectionPrefs.edit().clear().apply()
                             authPrefs.edit().clear().apply()
                             authSession = null
                             screen = Screen.HOME
@@ -1383,6 +1459,8 @@ private fun AnalysisScreen(
     hasVideo: Boolean,
     inspection: VideoInspection?,
     inspectionError: String?,
+    selectionMessage: String?,
+    onRetryInspection: () -> Unit,
     onChooseVideo: () -> Unit,
     onOpenResults: () -> Unit,
     selectedModelName: String?,
@@ -1409,7 +1487,16 @@ private fun AnalysisScreen(
         }
         item {
             if (videoUri != null) {
-                VideoPreview(videoUri = videoUri, title = selectedName)
+                if (inspection != null && !isRunning) {
+                    VideoPreview(videoUri = videoUri, title = selectedName)
+                } else {
+                    Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(selectedName, color = White, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                        Text(if (isRunning) "Preview paused during analysis" else if (inspectionError != null) "Video selected • details unavailable" else "Video selected • reading details",
+                            color = Muted, fontSize = 12.sp)
+                    }
+                }
             } else {
                 Box(
                     Modifier.fillMaxWidth().height(205.dp)
@@ -1433,8 +1520,15 @@ private fun AnalysisScreen(
                 }
             } else if (inspectionError != null) {
                 Text(inspectionError, color = Color(0xFFFF9B9B), fontSize = 11.sp)
+                if (!isRunning) OutlinedButton(onClick = onRetryInspection, modifier = Modifier.fillMaxWidth()) {
+                    Text("RETRY VIDEO DETAILS")
+                }
             } else if (hasVideo) {
                 Text("Reading video details…", color = Muted, fontSize = 11.sp)
+            }
+            if (selectionMessage != null) Text(selectionMessage, color = Color(0xFFFFC66D), fontSize = 11.sp)
+            if (!isRunning && hasVideo) OutlinedButton(onClick = onChooseVideo, modifier = Modifier.fillMaxWidth()) {
+                Text("SELECT ANOTHER VIDEO")
             }
         }
         item {
@@ -1523,6 +1617,7 @@ private fun AnalysisScreen(
         item {
             Button(
                 onClick = when { isRunning -> onCancelAnalysis; hasTranscript -> onOpenResults; hasVideo && isModelInstalled -> onStartAnalysis; hasVideo -> onOpenModels; else -> onChooseVideo },
+                enabled = isRunning || hasTranscript || !hasVideo || !isModelInstalled || inspection != null,
                 modifier = Modifier.fillMaxWidth().height(54.dp),
                 shape = RoundedCornerShape(15.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Blue)

@@ -95,7 +95,7 @@ object AnalysisJobStore {
     @Synchronized
     fun clear(context: Context) {
         val target = file(context)
-        if (target.exists()) target.delete()
+        if (target.exists() && !target.delete()) throw IOException("Could not clear the previous analysis state.")
     }
 
     @Synchronized
