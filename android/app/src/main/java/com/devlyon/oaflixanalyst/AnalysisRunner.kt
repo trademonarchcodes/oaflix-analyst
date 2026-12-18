@@ -21,11 +21,11 @@ data class VideoAnalysisResult(
  * Runs the local audio and visual-structure stages as one private job.
  * The selected source URI is opened read-only; all derived audio is cleaned in finally.
  */
-class AnalysisRunner(context: Context) {
+class AnalysisRunner(context: Context, private val cancellation: AnalysisCancellation = AnalysisCancellation()) {
     private val appContext = context.applicationContext
     private val workspace = AnalysisWorkspace(appContext)
     private val models = WhisperModelManager(appContext)
-    private val recognizer = WhisperCppRecognizer()
+    private val recognizer = WhisperCppRecognizer(cancellation)
     private val sceneAnalyzer = SceneChangeAnalyzer(appContext)
     private val visualAnalyzer = VisualContentAnalyzer(appContext)
 
@@ -36,8 +36,14 @@ class AnalysisRunner(context: Context) {
         onStage: (String) -> Unit = {},
         onProgress: (Float) -> Unit = {}
     ): VideoAnalysisResult = withContext(Dispatchers.IO) {
+        cancellation.check()
+        coroutineContext.ensureActive()
+        onStage("Verifying offline speech model")
         val model = models.verifiedModelFile(modelId)
             ?: throw IllegalStateException("Download a Whisper model before starting analysis.")
+        cancellation.check()
+        coroutineContext.ensureActive()
+        workspace.recoverAbandonedWork()
         val job = workspace.beginJob(source)
         try {
             coroutineContext.ensureActive()
@@ -60,9 +66,13 @@ class AnalysisRunner(context: Context) {
             val labels = visualAnalyzer.analyse(source, durationMs) { progress ->
                 onProgress(0.80f + progress.coerceIn(0f, 1f) * 0.18f)
             }
+            coroutineContext.ensureActive()
+            cancellation.check()
             onStage("Generating Shorts candidates and story suggestions")
             val shorts = ShortsCandidateSuggester.suggest(transcript.segments)
             val story = StorySuggestionEngine.suggest(transcript, labels)
+            coroutineContext.ensureActive()
+            cancellation.check()
             onProgress(1f)
             VideoAnalysisResult(transcript, scenes, shorts, labels, story)
         } catch (cancelled: CancellationException) {

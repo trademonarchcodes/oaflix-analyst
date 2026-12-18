@@ -4,6 +4,8 @@ import java.io.Closeable
 import java.io.File
 import java.io.RandomAccessFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -17,7 +19,10 @@ internal object WhisperNative {
 
     external fun initContext(modelPath: String): Long
     external fun freeContext(context: Long)
-    external fun transcribe(context: Long, audio: FloatArray, language: String, threads: Int): Int
+    external fun createCancelFlag(): Long
+    external fun requestCancel(flag: Long)
+    external fun freeCancelFlag(flag: Long)
+    external fun transcribe(context: Long, audio: FloatArray, language: String, threads: Int, cancelFlag: Long): Int
     external fun getSegmentCount(context: Long): Int
     external fun getSegmentText(context: Long, index: Int): String
     external fun getSegmentStartMs(context: Long, index: Int): Long
@@ -31,7 +36,7 @@ internal object WhisperNative {
  * Audio is passed to native inference in 30-second chunks so a full-length
  * feature does not need to be loaded into one enormous FloatArray.
  */
-class WhisperCppRecognizer : OfflineSpeechRecognizer {
+class WhisperCppRecognizer(private val cancellation: AnalysisCancellation = AnalysisCancellation()) : OfflineSpeechRecognizer {
     override val engineId: String = "whisper.cpp"
 
     override suspend fun transcribe(
@@ -40,6 +45,9 @@ class WhisperCppRecognizer : OfflineSpeechRecognizer {
         languageHint: String?,
         onProgress: (Float) -> Unit
     ): TranscriptionResult = withContext(Dispatchers.IO) {
+        val coroutine = currentCoroutineContext()
+        cancellation.check()
+        coroutine.ensureActive()
         require(audioFile.isFile && audioFile.length() > WAV_HEADER_BYTES) {
             "The temporary WAV audio file is missing or empty."
         }
@@ -48,7 +56,17 @@ class WhisperCppRecognizer : OfflineSpeechRecognizer {
         val context = WhisperNative.initContext(modelFile.absolutePath)
         check(context != 0L) { "The offline speech model could not be loaded." }
 
+        var cancelFlag = 0L
+        var abortAttached = false
         try {
+            cancellation.check()
+            coroutine.ensureActive()
+            cancelFlag = WhisperNative.createCancelFlag()
+            check(cancelFlag != 0L) { "Could not allocate the speech cancellation flag." }
+            val flag = cancelFlag
+            cancellation.attachNativeAbort { WhisperNative.requestCancel(flag) }
+            abortAttached = true
+            cancellation.check()
             val allSegments = mutableListOf<SubtitleSegment>()
             Pcm16MonoWavReader(audioFile).use { reader ->
                 require(reader.sampleRate == SAMPLE_RATE) {
@@ -65,6 +83,8 @@ class WhisperCppRecognizer : OfflineSpeechRecognizer {
                 val threadCount = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
 
                 while (true) {
+                    cancellation.check()
+                    coroutine.ensureActive()
                     val pcm = reader.readFloatSamples(chunkSize)
                     if (pcm.isEmpty()) break
 
@@ -72,14 +92,19 @@ class WhisperCppRecognizer : OfflineSpeechRecognizer {
                         context,
                         pcm,
                         languageHint?.takeIf { it.isNotBlank() } ?: "auto",
-                        threadCount
+                        threadCount,
+                        cancelFlag
                     )
+                    cancellation.check()
+                    coroutine.ensureActive()
                     check(nativeResult == 0) {
                         "Offline transcription failed. The source video has not been changed."
                     }
 
                     val count = WhisperNative.getSegmentCount(context)
                     for (index in 0 until count) {
+                        cancellation.check()
+                        coroutine.ensureActive()
                         val text = WhisperNative.getSegmentText(context, index).trim()
                         if (text.isBlank()) continue
                         val start = processedSamples / SAMPLE_RATE * 1000L +
@@ -96,6 +121,8 @@ class WhisperCppRecognizer : OfflineSpeechRecognizer {
                 }
             }
 
+            cancellation.check()
+            coroutine.ensureActive()
             check(allSegments.isNotEmpty()) { "No speech was detected in this video." }
             TranscriptionResult(
                 detectedLanguage = languageHint?.takeIf { it.isNotBlank() },
@@ -104,7 +131,12 @@ class WhisperCppRecognizer : OfflineSpeechRecognizer {
                 modelId = modelId
             )
         } finally {
-            WhisperNative.freeContext(context)
+            if (abortAttached) cancellation.detachNativeAbort()
+            try {
+                WhisperNative.freeContext(context)
+            } finally {
+                if (cancelFlag != 0L) WhisperNative.freeCancelFlag(cancelFlag)
+            }
         }
     }
 

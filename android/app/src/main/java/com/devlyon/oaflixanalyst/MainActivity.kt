@@ -74,8 +74,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = android.graphics.Color.rgb(7, 11, 20)
         window.navigationBarColor = android.graphics.Color.rgb(7, 11, 20)
-        // Remove only abandoned Analyst-owned cache files after a process death.
-        runCatching { AnalysisWorkspace(this).recoverAbandonedWork() }
+        // Never delete a workspace still being used by a live foreground service.
+        runCatching { AnalysisForegroundService.recoverInterruptedWork(this) }
         setContent { AnalystApp() }
     }
 }
@@ -618,6 +618,16 @@ private fun AnalystApp() {
                 inspection = null
                 inspectionError = null
             }
+            if (snapshot.status == "cancelled") {
+                transcription = null
+                captionDrafts = emptyList()
+                sceneAnalysis = null
+                shortsCandidates = emptyList()
+                visualLabels = emptyList()
+                storySuggestions = null
+                clearEditorSession()
+                return
+            }
             if (snapshot.status == "completed" && previous != null && previous.status == "completed" &&
                 previous.sourceUri == snapshot.sourceUri && previous.modelId == snapshot.modelId && activeDraftKey != null) return
             snapshot.transcription?.let { transcription = it }
@@ -631,10 +641,10 @@ private fun AnalystApp() {
                 storySuggestions = snapshot.story
             }
         }
-        val initial = AnalysisJobStore.load(context)
+        val initial = AnalysisForegroundService.currentSnapshot(context)
         if (initial != null) {
             applySnapshot(initial)
-            if (initial.status == "running") screen = Screen.ANALYSIS
+            if (initial.isBusy || initial.status == "cancelled") screen = Screen.ANALYSIS
             else if (initial.status == "completed") screen = Screen.RESULTS
         } else if (selectedVideo == null && selectionPrefs.getString("owner", null) == email) {
             val savedUri = selectionPrefs.getString("uri", null)
@@ -647,8 +657,8 @@ private fun AnalystApp() {
         }
         while (true) {
             delay(700)
-            AnalysisJobStore.load(context)?.let { snapshot ->
-                if (snapshot.status == "running" || snapshot.status == "completed" ||
+            AnalysisForegroundService.currentSnapshot(context)?.let { snapshot ->
+                if (snapshot.isBusy || snapshot.status == "completed" ||
                     snapshot.status == "failed" || snapshot.status == "cancelled") {
                     val wasCompleted = analysisSnapshot?.status == "completed"
                     applySnapshot(snapshot)
@@ -706,13 +716,13 @@ private fun AnalystApp() {
         val uri = pendingVideoUri?.let(Uri::parse) ?: return@LaunchedEffect
         val durableGrant = pendingDurableGrant
         pendingVideoUri = null
-        if (analysisSnapshot?.status == "running" || clipExportJob?.isActive == true) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true) {
             selectionMessage = "Finish or cancel the current operation before selecting another video."
             screen = Screen.ANALYSIS
             return@LaunchedEffect
         }
         persistEdits()
-        val cleared = runCatching { AnalysisJobStore.clear(context) }
+        val cleared = runCatching { AnalysisForegroundService.clearPrevious(context) }
         if (cleared.isFailure) {
             selectionMessage = "Could not clear the previous analysis. Please try selecting again."
             screen = Screen.ANALYSIS
@@ -744,7 +754,7 @@ private fun AnalystApp() {
     }
 
     fun chooseVideo() {
-        if (analysisSnapshot?.status == "running" || clipExportJob?.isActive == true) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true) {
             selectionMessage = "Finish or cancel the current operation before selecting another video."
             screen = Screen.ANALYSIS
             return
@@ -826,7 +836,8 @@ private fun AnalystApp() {
                         onOpenResults = { screen = Screen.RESULTS },
                         selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
                         isModelInstalled = selectedModelId?.let { it in installedModelIds } == true,
-                        isRunning = analysisSnapshot?.status == "running",
+                        isRunning = analysisSnapshot?.isBusy == true,
+                        isCancelling = analysisSnapshot?.status == "cancelling",
                         isCompleted = analysisSnapshot?.status == "completed",
                         progress = analysisProgress,
                         stage = analysisStage,
@@ -839,7 +850,7 @@ private fun AnalystApp() {
                             val modelId = selectedModelId
                             val duration = inspection?.durationMs
                             if (source != null && modelId != null && duration != null &&
-                                analysisSnapshot?.status != "running") {
+                                analysisSnapshot?.isBusy != true) {
                                 persistEdits()
                                 clearEditorSession()
                                 analysisError = null
@@ -851,9 +862,12 @@ private fun AnalystApp() {
                                     modelId = modelId, stage = "Starting analysis", progress = 0f
                                 )
                                 runCatching {
-                                    AnalysisJobStore.save(context, initial)
-                                    analysisSnapshot = initial
-                                    AnalysisForegroundService.start(context, source, selectedName, duration, modelId)
+                                    AnalysisForegroundService.start(context, initial)
+                                }.onSuccess { snapshot ->
+                                    analysisSnapshot = snapshot
+                                    analysisStage = snapshot.stage
+                                    analysisProgress = snapshot.progress
+                                    analysisError = snapshot.error
                                 }.onFailure {
                                     analysisSnapshot = initial.copy(status = "failed", error = it.message ?: "Could not start background analysis.")
                                     analysisError = it.message ?: "Could not start background analysis."
@@ -862,7 +876,18 @@ private fun AnalystApp() {
                                 analysisError = "Video details are still loading. Please try again."
                             }
                         },
-                        onCancelAnalysis = { AnalysisForegroundService.cancel(context) },
+                        onCancelAnalysis = {
+                            runCatching { AnalysisForegroundService.cancel(context) }
+                                .onSuccess { snapshot ->
+                                    if (snapshot != null) {
+                                        analysisSnapshot = snapshot
+                                        analysisStage = snapshot.stage
+                                        analysisProgress = snapshot.progress
+                                        analysisError = snapshot.error
+                                    }
+                                }
+                                .onFailure { analysisError = it.message ?: "Could not request cancellation. Please try again." }
+                        },
                         onOpenModels = { screen = Screen.MODELS }
                     )
                     Screen.RESULTS -> ResultsScreen(
@@ -974,7 +999,7 @@ private fun AnalystApp() {
                         updateMessage = analystUpdateMessage,
                         updateMandatory = analystUpdateMandatory,
                         notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled(),
-                        analysisRunning = analysisSnapshot?.status == "running",
+                        analysisRunning = analysisSnapshot?.isBusy == true,
                         updateProgress = analystUpdateProgress,
                         updateCheckRunning = updateCheckRunning,
                         updateDownloadActive = analystUpdateDownloadId != null,
@@ -1466,6 +1491,7 @@ private fun AnalysisScreen(
     selectedModelName: String?,
     isModelInstalled: Boolean,
     isRunning: Boolean,
+    isCancelling: Boolean,
     isCompleted: Boolean,
     progress: Float,
     stage: String,
@@ -1543,12 +1569,22 @@ private fun AnalysisScreen(
                 color = Blue,
                 trackColor = Color(0xFF1D2B3E)
             )
+            if (isRunning) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = onCancelAnalysis, enabled = !isCancelling, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (isCancelling) "CANCELLING…" else "CANCEL ANALYSIS")
+                }
+                if (isCancelling) {
+                    Text("Stopping processing and releasing temporary resources. Your original video is safe.",
+                        color = Muted, fontSize = 12.sp)
+                }
+            }
         }
         item {
             Text("PROCESSING STAGES", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp)
             Spacer(Modifier.height(8.dp))
             val activeStep = when {
-                !isRunning -> 0
+                !isRunning || isCancelling -> 0
                 stage.contains("Preparing audio", ignoreCase = true) -> 2
                 stage.contains("Recognising speech", ignoreCase = true) -> 3
                 stage.contains("Detecting visual scene", ignoreCase = true) -> 4
@@ -1617,15 +1653,15 @@ private fun AnalysisScreen(
         item {
             Button(
                 onClick = when { isRunning -> onCancelAnalysis; hasTranscript -> onOpenResults; hasVideo && isModelInstalled -> onStartAnalysis; hasVideo -> onOpenModels; else -> onChooseVideo },
-                enabled = isRunning || hasTranscript || !hasVideo || !isModelInstalled || inspection != null,
+                enabled = !isCancelling && (isRunning || hasTranscript || !hasVideo || !isModelInstalled || inspection != null),
                 modifier = Modifier.fillMaxWidth().height(54.dp),
                 shape = RoundedCornerShape(15.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Blue)
             ) {
-                Text(when { isRunning -> "CANCEL ANALYSIS"; hasTranscript -> "VIEW SUBTITLE RESULTS"; hasVideo && isModelInstalled -> "START OFFLINE ANALYSIS"; hasVideo -> "DOWNLOAD A MODEL FIRST"; else -> "SELECT A VIDEO" }, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
+                Text(when { isCancelling -> "CANCELLING…"; isRunning -> "CANCEL ANALYSIS"; hasTranscript -> "VIEW SUBTITLE RESULTS"; hasVideo && isModelInstalled -> "START OFFLINE ANALYSIS"; hasVideo -> "DOWNLOAD A MODEL FIRST"; else -> "SELECT A VIDEO" }, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
             }
             Text(
-                when { isRunning -> "Cancel safely; temporary files will be cleaned."; hasTranscript -> "Speech recognition is complete. Export subtitles from Results."; hasVideo && isModelInstalled -> "The selected model will process this video on this device."; else -> "No simulated AI results are shown." },
+                when { isCancelling -> "Waiting for safe cleanup before another analysis."; isRunning -> "Cancel safely; temporary files will be cleaned."; stage.startsWith("Analysis cancelled") || stage.startsWith("Previous analysis was interrupted") -> "Your selected video is ready for another analysis."; hasTranscript -> "Speech recognition is complete. Export subtitles from Results."; hasVideo && isModelInstalled -> "The selected model will process this video on this device."; else -> "No simulated AI results are shown." },
                 color = Muted, fontSize = 11.sp, lineHeight = 16.sp
             )
         }

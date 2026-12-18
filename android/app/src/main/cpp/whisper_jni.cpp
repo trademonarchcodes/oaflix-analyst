@@ -1,5 +1,7 @@
 #include <jni.h>
 #include <algorithm>
+#include <atomic>
+#include <new>
 #include <string>
 #include <vector>
 #include "whisper.h"
@@ -23,11 +25,29 @@ Java_com_devlyon_oaflixanalyst_WhisperNative_freeContext(
     if (context != nullptr) whisper_free(context);
 }
 
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_devlyon_oaflixanalyst_WhisperNative_createCancelFlag(JNIEnv *, jobject) {
+    return reinterpret_cast<jlong>(new (std::nothrow) std::atomic_bool(false));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_devlyon_oaflixanalyst_WhisperNative_requestCancel(JNIEnv *, jobject, jlong flag_ptr) {
+    auto *flag = reinterpret_cast<std::atomic_bool *>(flag_ptr);
+    if (flag != nullptr) flag->store(true, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_devlyon_oaflixanalyst_WhisperNative_freeCancelFlag(JNIEnv *, jobject, jlong flag_ptr) {
+    delete reinterpret_cast<std::atomic_bool *>(flag_ptr);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_devlyon_oaflixanalyst_WhisperNative_transcribe(
-        JNIEnv *env, jobject, jlong context_ptr, jfloatArray audio, jstring language, jint threads) {
+        JNIEnv *env, jobject, jlong context_ptr, jfloatArray audio, jstring language, jint threads, jlong flag_ptr) {
     auto *context = reinterpret_cast<whisper_context *>(context_ptr);
-    if (context == nullptr || audio == nullptr) return -1;
+    auto *cancel_flag = reinterpret_cast<std::atomic_bool *>(flag_ptr);
+    if (context == nullptr || audio == nullptr || cancel_flag == nullptr) return -1;
+    if (cancel_flag->load(std::memory_order_relaxed)) return -3;
 
     jfloat *samples = env->GetFloatArrayElements(audio, nullptr);
     if (samples == nullptr) return -2;
@@ -53,6 +73,12 @@ Java_com_devlyon_oaflixanalyst_WhisperNative_transcribe(
     params.offset_ms = 0;
     params.no_context = true;
     params.single_segment = false;
+    // ggml checks this in its native computation loop, even while a
+    // 30-second chunk is executing. The flag contains no JNI references.
+    params.abort_callback = [](void *data) -> bool {
+        return static_cast<std::atomic_bool *>(data)->load(std::memory_order_relaxed);
+    };
+    params.abort_callback_user_data = cancel_flag;
 
     const int result = whisper_full(context, params, samples, sample_count);
     env->ReleaseFloatArrayElements(audio, samples, JNI_ABORT);
