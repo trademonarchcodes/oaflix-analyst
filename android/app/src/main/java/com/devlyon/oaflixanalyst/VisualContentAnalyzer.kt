@@ -44,6 +44,7 @@ class VisualContentAnalyzer(private val context: Context) {
                     if (frame != null) {
                         try {
                             val labels = Tasks.await(labeler.process(InputImage.fromBitmap(frame, 0)))
+                            currentCoroutineContext().ensureActive()
                             labels.forEach { label ->
                                 val key = label.text.trim().lowercase()
                                 if (key.isNotBlank()) {

@@ -7,6 +7,9 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -25,12 +28,14 @@ object AudioToWavConverter {
     private const val OUTPUT_TIMEOUT_US = 10_000L
 
     @Throws(IOException::class)
-    fun convert(
+    suspend fun convert(
         context: Context,
         sourceUri: Uri,
         job: AnalysisWorkspace.WorkspaceJob,
         onProgress: (Float) -> Unit = {}
     ): File {
+        val coroutine = currentCoroutineContext()
+        coroutine.ensureActive()
         val directory = job.temporaryDirectory.canonicalFile
         val expectedRoot = File(context.cacheDir, "oaflix-analyst-work").canonicalFile
         if (!directory.isDirectory || directory.parentFile != expectedRoot ||
@@ -79,6 +84,7 @@ object AudioToWavConverter {
             var lastProgress = 0f
 
             while (!outputEnded) {
+                coroutine.ensureActive()
                 if (!inputEnded) {
                     val inputIndex = decoder.dequeueInputBuffer(INPUT_TIMEOUT_US)
                     if (inputIndex >= 0) {
@@ -141,6 +147,7 @@ object AudioToWavConverter {
                 }
             }
 
+            coroutine.ensureActive()
             val completedWriter = writer ?: throw IOException("No decoded audio was produced.")
             resampler?.finish()
             completedWriter.finish()
@@ -150,7 +157,7 @@ object AudioToWavConverter {
         } catch (error: Exception) {
             runCatching { writer?.close() }
             output.delete()
-            if (error is IOException) throw error
+            if (error is CancellationException || error is IOException) throw error
             throw IOException("Audio could not be converted for offline subtitles. The original video remains untouched.", error)
         } finally {
             if (decoderStarted) runCatching { decoder?.stop() }

@@ -206,11 +206,13 @@ class WhisperModelManager(context: Context) {
         if (!modelRoot.isDirectory) throw IOException("Private model storage is not a directory.")
     }
 
-    private fun sha256(file: File): String {
+    private suspend fun sha256(file: File): String {
+        val coroutine = kotlinx.coroutines.currentCoroutineContext()
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().buffered().use { input ->
             val buffer = ByteArray(256 * 1024)
             while (true) {
+                coroutine.ensureActive()
                 val count = input.read(buffer)
                 if (count < 0) break
                 if (count > 0) digest.update(buffer, 0, count)

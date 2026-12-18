@@ -11,10 +11,12 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.util.AtomicFile
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +26,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 data class AnalysisJobSnapshot(
     val status: String,
@@ -38,8 +41,11 @@ data class AnalysisJobSnapshot(
     val scenes: SceneAnalysisResult? = null,
     val shorts: List<ShortsCandidate> = emptyList(),
     val visualLabels: List<VisualLabel> = emptyList(),
-    val story: StorySuggestions? = null
-)
+    val story: StorySuggestions? = null,
+    val operationId: String = ""
+) {
+    val isBusy: Boolean get() = AnalysisRunPolicy.isBusy(status)
+}
 
 object AnalysisJobStore {
     private fun file(context: Context) = File(context.filesDir, "analysis-state/current.json")
@@ -50,6 +56,7 @@ object AnalysisJobStore {
         target.parentFile?.mkdirs()
         val json = JSONObject()
             .put("status", snapshot.status)
+            .put("operationId", snapshot.operationId)
             .put("sourceUri", snapshot.sourceUri)
             .put("sourceName", snapshot.sourceName)
             .put("durationMs", snapshot.durationMs)
@@ -86,23 +93,28 @@ object AnalysisJobStore {
                 .put("keywords", JSONArray(story.keywords)).put("visualCategories", JSONArray(story.visualCategories)))
         }
 
-        val temp = File(target.parentFile, "current.json.tmp")
-        temp.writeText(json.toString(), Charsets.UTF_8)
-        if (target.exists() && !target.delete()) throw IOException("Could not replace saved analysis state.")
-        if (!temp.renameTo(target)) throw IOException("Could not save analysis state.")
+        val atomic = AtomicFile(target)
+        val stream = atomic.startWrite()
+        try {
+            stream.write(json.toString().toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(stream)
+        } catch (failure: Exception) {
+            atomic.failWrite(stream)
+            throw failure
+        }
     }
 
     @Synchronized
     fun clear(context: Context) {
         val target = file(context)
-        if (target.exists() && !target.delete()) throw IOException("Could not clear the previous analysis state.")
+        AtomicFile(target).delete()
+        if (target.exists()) throw IOException("Could not clear the previous analysis state.")
     }
 
     @Synchronized
     fun load(context: Context): AnalysisJobSnapshot? = runCatching {
         val file = file(context)
-        if (!file.isFile) return null
-        val json = JSONObject(file.readText(Charsets.UTF_8))
+        val json = JSONObject(String(AtomicFile(file).readFully(), Charsets.UTF_8))
         val transcriptJson = json.optJSONObject("transcription")
         val transcript = transcriptJson?.let { value ->
             val segments = value.getJSONArray("segments")
@@ -154,15 +166,17 @@ object AnalysisJobStore {
             progress = json.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
             error = json.optString("error").takeUnless { it == "null" || it.isBlank() },
             transcription = transcript, scenes = scene, shorts = shorts,
-            visualLabels = visualLabels, story = story
+            visualLabels = visualLabels, story = story, operationId = json.optString("operationId")
         )
     }.getOrNull()
 }
 
 class AnalysisForegroundService : Service() {
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var analysisJob: Job? = null
-    private var lastPersistedProgress = -1
+    // Lifecycle and result publication stay on Android's main thread;
+    // AnalysisRunner performs all heavy work on Dispatchers.IO.
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var serviceRun: ActiveAnalysis? = null
+    private var latestStartId = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -170,73 +184,110 @@ class AnalysisForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_CANCEL -> {
-                analysisJob?.cancel()
-                return START_NOT_STICKY
+                // Notification actions carry their job ID so an old notification
+                // cannot cancel a newer video analysis.
+                val id = intent.getStringExtra(EXTRA_OPERATION_ID)
+                if (id != null) cancel(this, id)
+                if (serviceRun == null) stopSelfResult(startId)
             }
             ACTION_START -> {
-                if (analysisJob?.isActive == true) return START_NOT_STICKY
-                val source = intent.getStringExtra(EXTRA_SOURCE_URI) ?: return START_NOT_STICKY
-                val name = intent.getStringExtra(EXTRA_SOURCE_NAME) ?: "Selected video"
-                val duration = intent.getLongExtra(EXTRA_DURATION, 0L)
-                val model = intent.getStringExtra(EXTRA_MODEL_ID) ?: return START_NOT_STICKY
-                if (duration <= 0L) return START_NOT_STICKY
+                val id = intent.getStringExtra(EXTRA_OPERATION_ID)
+                val run = synchronized(stateLock) { activeRun?.takeIf { it.snapshot.operationId == id } }
+                if (serviceRun != null) return START_NOT_STICKY
+                if (run == null) {
+                    // A queued command may outlive its process. Satisfy Android's
+                    // foreground-start contract without restarting the old work.
+                    runCatching { startAsForeground() }
+                    runCatching { stopForegroundCompat() }
+                    stopSelfResult(startId)
+                    return START_NOT_STICKY
+                }
 
-                val initial = AnalysisJobSnapshot("running", source, name, duration, model, "Starting analysis", 0f)
-                AnalysisJobStore.save(this, initial)
-                startAsForeground()
-                analysisJob = serviceScope.launch {
-                    try {
-                        val result = AnalysisRunner(applicationContext).analyse(
-                            Uri.parse(source), duration, model,
-                            onStage = { stage -> updateSnapshot(stage = stage) },
-                            onProgress = { progress -> updateSnapshot(progress = progress) }
-                        )
-                        val previous = AnalysisJobStore.load(this@AnalysisForegroundService) ?: initial
-                        val completed = previous.copy(
-                            status = "completed", stage = "Analysis complete", progress = 1f,
-                            transcription = result.transcription, scenes = result.scenes, shorts = result.shortsCandidates,
-                            visualLabels = result.visualLabels, story = result.story, error = null
-                        )
-                        AnalysisJobStore.save(this@AnalysisForegroundService, completed)
-                        updateNotification("Analysis complete", 100, false)
-                        postResultAlert("Analysis complete", "Your video analysis is ready to review.")
-                    } catch (cancelled: CancellationException) {
-                        updateSnapshot(status = "cancelled", stage = "Analysis cancelled")
-                        updateNotification("Analysis cancelled", null, false)
-                        postResultAlert("Analysis cancelled", "The video analysis was cancelled.")
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        updateSnapshot(status = "failed", stage = "Analysis failed", error = failure.message ?: "Analysis could not be completed.")
-                        updateNotification("Analysis failed", null, false)
-                        postResultAlert("Analysis failed", failure.message ?: "OAFLIX Analyst could not complete this analysis.")
-                    } finally {
-                        stopForegroundCompat()
-                        stopSelf(startId)
+                serviceRun = run
+                var result: VideoAnalysisResult? = null
+                var failure: String? = null
+                try {
+                    startAsForeground()
+                    run.notifyCancelling = { runCatching { updateNotification("Cancelling analysis…", null, true) } }
+                    if (run.cancellation.isRequested) updateNotification("Cancelling analysis…", null, true)
+                    run.job = serviceScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            run.cancellation.check()
+                            val snapshot = run.snapshot
+                            result = AnalysisRunner(applicationContext, run.cancellation).analyse(
+                                Uri.parse(snapshot.sourceUri), snapshot.durationMs, snapshot.modelId,
+                                onStage = { stage -> publishProgress(run, stage = stage) },
+                                onProgress = { progress -> publishProgress(run, progress = progress) }
+                            )
+                        } catch (_: CancellationException) {
+                            run.cancellation.request()
+                        } catch (error: Exception) {
+                            failure = error.message ?: "Analysis could not be completed."
+                        } catch (error: LinkageError) {
+                            failure = error.message ?: "The offline analysis engine could not be loaded."
+                        } finally {
+                            // AnalysisRunner has already closed its codec/model and
+                            // cleaned its workspace before this terminal publication.
+                            finishRun(run, result, failure)
+                        }
                     }
+                } catch (error: Exception) {
+                    finishRun(run, null, error.message ?: "Could not start background analysis.")
                 }
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun updateSnapshot(
-        status: String? = null,
-        stage: String? = null,
-        progress: Float? = null,
-        error: String? = null
-    ) {
-        val previous = AnalysisJobStore.load(this) ?: return
-        val nextProgress = progress?.coerceIn(0f, 1f) ?: previous.progress
-        val nextStage = stage ?: previous.stage
-        val nextStatus = status ?: previous.status
-        val percent = (nextProgress * 100).toInt()
-        if (status == null && stage == null && percent == lastPersistedProgress) return
-        lastPersistedProgress = percent
-        val next = previous.copy(status = nextStatus, stage = nextStage, progress = nextProgress, error = error ?: previous.error)
-        AnalysisJobStore.save(this, next)
-        updateNotification(nextStage, percent, nextStatus == "running")
+    private fun publishProgress(run: ActiveAnalysis, stage: String? = null, progress: Float? = null) {
+        synchronized(stateLock) {
+            if (activeRun !== run || run.snapshot.status != "running" || run.cancellation.isRequested) return
+            val previous = run.snapshot
+            val nextProgress = progress?.coerceIn(0f, 1f) ?: previous.progress
+            val nextStage = stage ?: previous.stage
+            val percent = (nextProgress * 100).toInt()
+            if (stage == null && percent == (previous.progress * 100).toInt()) return
+            val next = previous.copy(stage = nextStage, progress = nextProgress)
+            updateRunSnapshot(this, run, next)
+            runCatching { updateNotification(nextStage, percent, true) }
+        }
+    }
+
+    private fun finishRun(run: ActiveAnalysis, result: VideoAnalysisResult?, failure: String?) {
+        val terminal = synchronized(stateLock) {
+            if (activeRun !== run) return
+            val previous = run.snapshot
+            val snapshot = when (AnalysisRunPolicy.terminalStatus(run.cancellation.isRequested, result != null)) {
+                "cancelled" -> cancelledSnapshot(previous, "Analysis cancelled")
+                "completed" -> previous.copy(
+                    status = "completed", stage = "Analysis complete", progress = 1f,
+                    transcription = checkNotNull(result).transcription, scenes = result.scenes,
+                    shorts = result.shortsCandidates, visualLabels = result.visualLabels,
+                    story = result.story, error = null
+                )
+                else -> previous.copy(status = "failed", stage = "Analysis failed",
+                    error = failure ?: "Analysis ended unexpectedly.")
+            }
+            updateRunSnapshot(this, run, snapshot)
+            terminalFallback = snapshot // survives a failed disk write for this process
+            activeRun = null
+            snapshot
+        }
+        run.notifyCancelling = null
+        serviceRun = null
+        runCatching { updateNotification(terminal.stage, if (terminal.status == "completed") 100 else null, false) }
+        runCatching {
+            postResultAlert(terminal.stage, when (terminal.status) {
+                "completed" -> "Your video analysis is ready to review."
+                "cancelled" -> "The video analysis was cancelled. Your original video is safe."
+                else -> terminal.error ?: "OAFLIX Analyst could not complete this analysis."
+            })
+        }
+        runCatching { stopForegroundCompat() }
+        stopSelfResult(latestStartId)
     }
 
     private fun startAsForeground() {
@@ -263,7 +314,9 @@ class AnalysisForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val cancelIntent = PendingIntent.getService(
-            this, 2, Intent(this, AnalysisForegroundService::class.java).setAction(ACTION_CANCEL),
+            this, 2, Intent(this, AnalysisForegroundService::class.java).setAction(ACTION_CANCEL)
+                .putExtra(EXTRA_OPERATION_ID, serviceRun?.snapshot?.operationId)
+                .setData(Uri.parse("oaflix-analyst://cancel/" + serviceRun?.snapshot?.operationId.orEmpty())),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -275,7 +328,8 @@ class AnalysisForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
         if (progress != null) builder.setProgress(100, progress.coerceIn(0, 100), false)
-        if (ongoing) builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelIntent)
+        if (ongoing && serviceRun?.snapshot?.status != "cancelling")
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelIntent)
         return builder.build()
     }
 
@@ -320,34 +374,113 @@ class AnalysisForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        serviceRun?.let { run ->
+            cancel(this, run.snapshot.operationId)
+        }
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private class ActiveAnalysis(@Volatile var snapshot: AnalysisJobSnapshot) {
+        val cancellation = AnalysisCancellation()
+        var job: Job? = null
+        var notifyCancelling: (() -> Unit)? = null
     }
 
     companion object {
         const val ACTION_START = "com.devlyon.oaflixanalyst.action.START_ANALYSIS"
         const val ACTION_CANCEL = "com.devlyon.oaflixanalyst.action.CANCEL_ANALYSIS"
-        const val EXTRA_SOURCE_URI = "source_uri"
-        const val EXTRA_SOURCE_NAME = "source_name"
-        const val EXTRA_DURATION = "duration_ms"
-        const val EXTRA_MODEL_ID = "model_id"
+        const val EXTRA_OPERATION_ID = "operation_id"
         private const val CHANNEL_ID = "oaflix_analysis"
         private const val ALERT_CHANNEL_ID = "oaflix_analysis_alerts"
         private const val NOTIFICATION_ID = 4107
         private const val RESULT_NOTIFICATION_ID = 4108
 
-        fun start(context: Context, source: Uri, name: String, durationMs: Long, modelId: String) {
-            val intent = Intent(context, AnalysisForegroundService::class.java)
-                .setAction(ACTION_START)
-                .putExtra(EXTRA_SOURCE_URI, source.toString())
-                .putExtra(EXTRA_SOURCE_NAME, name)
-                .putExtra(EXTRA_DURATION, durationMs)
-                .putExtra(EXTRA_MODEL_ID, modelId)
-            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+        // This service runs in the same process as MainActivity. A real live
+        // operation, not a JSON status left behind by a crash, is authoritative.
+        private val stateLock = Any()
+        private var activeRun: ActiveAnalysis? = null
+        private var terminalFallback: AnalysisJobSnapshot? = null
+
+        private fun updateRunSnapshot(context: Context, run: ActiveAnalysis, snapshot: AnalysisJobSnapshot) {
+            run.snapshot = snapshot
+            runCatching { AnalysisJobStore.save(context, snapshot) }
+                .onFailure { android.util.Log.e("OAFLIXAnalysis", "Could not persist analysis state", it) }
         }
 
-        fun cancel(context: Context) {
-            context.startService(Intent(context, AnalysisForegroundService::class.java).setAction(ACTION_CANCEL))
+        private fun cancelledSnapshot(snapshot: AnalysisJobSnapshot, stage: String) = snapshot.copy(
+            status = "cancelled", stage = stage, progress = 0f, error = null, transcription = null,
+            scenes = null, shorts = emptyList(), visualLabels = emptyList(), story = null
+        )
+
+        fun recoverInterruptedWork(context: Context) = synchronized(stateLock) {
+            if (activeRun != null) return@synchronized
+            // Only touch Analyst-owned temporary files when no live job can
+            // possibly be using them, e.g. after Android kills the process.
+            runCatching { AnalysisWorkspace(context).recoverAbandonedWork() }
+            terminalFallback?.let {
+                runCatching { AnalysisJobStore.save(context, it) }
+                return@synchronized
+            }
+            val saved = AnalysisJobStore.load(context)
+            if (saved != null && AnalysisRunPolicy.restoreAfterInterruption(saved.status) != saved.status) {
+                val recovered = cancelledSnapshot(saved, "Previous analysis was interrupted. Ready to restart.")
+                terminalFallback = recovered
+                runCatching { AnalysisJobStore.save(context, recovered) }
+            }
+        }
+
+        fun currentSnapshot(context: Context): AnalysisJobSnapshot? = synchronized(stateLock) {
+            activeRun?.snapshot ?: terminalFallback ?: AnalysisJobStore.load(context)
+        }
+
+        fun clearPrevious(context: Context) = synchronized(stateLock) {
+            check(activeRun == null) { "Finish cancelling the current analysis first." }
+            AnalysisJobStore.clear(context)
+            terminalFallback = null
+        }
+
+        fun start(context: Context, initial: AnalysisJobSnapshot): AnalysisJobSnapshot = synchronized(stateLock) {
+            check(activeRun == null) { "An analysis is still running or cancelling." }
+            val snapshot = initial.copy(operationId = UUID.randomUUID().toString())
+            val run = ActiveAnalysis(snapshot)
+            AnalysisJobStore.save(context, snapshot)
+            terminalFallback = null
+            activeRun = run
+            val intent = Intent(context, AnalysisForegroundService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_OPERATION_ID, snapshot.operationId)
+            try {
+                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+            } catch (failure: Exception) {
+                val failed = snapshot.copy(status = "failed", stage = "Analysis could not start", error = failure.message)
+                updateRunSnapshot(context, run, failed)
+                terminalFallback = failed
+                activeRun = null
+                return@synchronized failed
+            }
+            snapshot
+        }
+
+        fun cancel(context: Context, expectedId: String? = null): AnalysisJobSnapshot? = synchronized(stateLock) {
+            val run = activeRun
+            if (run == null) {
+                // Legacy installations may have persisted "running" despite
+                // the service being killed. Cancel must recover this state too.
+                recoverInterruptedWork(context)
+                return@synchronized terminalFallback ?: AnalysisJobStore.load(context)
+            }
+            if (expectedId != null && expectedId != run.snapshot.operationId) return@synchronized run.snapshot
+            if (!run.cancellation.isRequested) {
+                val cancelling = run.snapshot.copy(status = "cancelling", stage = "Cancelling analysis…")
+                updateRunSnapshot(context, run, cancelling)
+                run.cancellation.request()
+                run.notifyCancelling?.invoke()
+                run.job?.cancel()
+                // Don't permit restart yet: the native resources and working
+                // directory must be released by the existing job's finally block.
+            }
+            run.snapshot
         }
     }
 }

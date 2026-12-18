@@ -74,6 +74,8 @@ class SceneChangeAnalyzer(private val context: Context) {
             }
             onProgress(1f)
             SceneAnalysisResult(sampled, changes, intervalMs)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (failure: RuntimeException) {
             throw IOException("The video frames could not be inspected on this device.", failure)
         } finally {
