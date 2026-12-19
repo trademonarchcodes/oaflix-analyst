@@ -1188,7 +1188,8 @@ private fun AnalystApp() {
                         },
                         onBack = { screen = Screen.HOME },
                         onNotifications = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
-                        onOpenModels = { screen = Screen.MODELS }
+                        onOpenModels = { screen = Screen.MODELS },
+                        onOpenHelpFeature = { destination -> screen = Screen.valueOf(destination) }
                     )
                     Screen.MODELS -> ModelLibraryScreen(
                         models = modelManager.availableModels,
@@ -1353,7 +1354,7 @@ private fun NavItem(icon: String, label: String, selected: Boolean, onClick: () 
 }
 
 @Composable
-private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String, updateMandatory: Boolean, notificationsEnabled: Boolean, analysisRunning: Boolean, updateProgress: Float, updateCheckRunning: Boolean, updateDownloadActive: Boolean, updateReady: Boolean, onCheckUpdates: () -> Unit, onDownloadUpdate: () -> Unit, onInstallUpdate: () -> Unit, signedInEmail: String, signedInRole: String, onSignOut: () -> Unit, onBack: () -> Unit, onNotifications: () -> Unit, onOpenModels: () -> Unit) {
+private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String, updateMandatory: Boolean, notificationsEnabled: Boolean, analysisRunning: Boolean, updateProgress: Float, updateCheckRunning: Boolean, updateDownloadActive: Boolean, updateReady: Boolean, onCheckUpdates: () -> Unit, onDownloadUpdate: () -> Unit, onInstallUpdate: () -> Unit, signedInEmail: String, signedInRole: String, onSignOut: () -> Unit, onBack: () -> Unit, onNotifications: () -> Unit, onOpenModels: () -> Unit, onOpenHelpFeature: (String) -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Text("SETTINGS", color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
@@ -1402,6 +1403,13 @@ private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String,
                 }
             }
         } }
+        item { GuidanceTopics(listOf(
+            Triple("Choose a video", "Select a local video from Home. Analyst works with a temporary copy or selected URI; the original stays untouched.", "HOME"),
+            Triple("Offline models", "Download a speech model in Model Library, then select it for offline transcription.", "MODELS"),
+            Triple("Landscape conversion", "Select a portrait video and use Stretch to Landscape in Analysis. It saves a new 16:9 MP4 without cropping; proportions change.", "ANALYSIS"),
+            Triple("Subtitle and scene analysis", "Start offline analysis once a video and installed model are ready. Progress and cancellation are available in Analysis.", "ANALYSIS"),
+            Triple("Review & export", "Use Results to review and edit suggestions, switch tabs, save SRT/VTT subtitles and export clips. Nothing is published automatically.", "RESULTS")
+        ), onOpenHelpFeature) }
         item { OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("BACK TO HOME") } }
     }
 }
@@ -1643,12 +1651,14 @@ private fun AnalysisScreen(
                     color = Muted, fontSize = 12.sp, lineHeight = 16.sp)
                 Text("Saves a separate MP4 on your device. No offline speech model or completed analysis required.",
                     color = Muted, fontSize = 11.sp)
+                GuidedFeature("landscape-export", "Convert without cropping", "Use this for portrait full-length uploads. It saves a separate 720p MP4; a speech model is not needed.", "Tap Stretch to Landscape, choose a destination and wait for a checked MP4.", landscapeSavedUri?.toString()) { guideModifier ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isConvertingLandscape) {
                     LinearProgressIndicator(progress = { landscapeProgress }, modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
                     Text("${(landscapeProgress * 100).toInt()}%", color = BlueBright, fontSize = 12.sp)
                     OutlinedButton(onClick = onCancelLandscape, modifier = Modifier.fillMaxWidth()) { Text("CANCEL CONVERSION") }
                 } else {
-                    Button(onClick = onConvertLandscape, modifier = Modifier.fillMaxWidth(),
+                    Button(onClick = onConvertLandscape, modifier = Modifier.fillMaxWidth().then(guideModifier),
                         enabled = hasVideo && inspection != null && !isRunning && !isExportingVideo) {
                         Text("STRETCH TO LANDSCAPE 16:9", fontWeight = FontWeight.Bold)
                     }
@@ -1658,6 +1668,8 @@ private fun AnalysisScreen(
                 }
                 landscapeMessage?.let { Text(it, color = BlueBright, fontSize = 12.sp) }
                 landscapeError?.let { Text(it, color = Color(0xFFFF9B9B), fontSize = 12.sp) }
+                }
+                }
             }
         }
         item {
@@ -1834,7 +1846,8 @@ private fun ResultsScreen(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            GuidedFeature("results-tabs", "Explore your results", "Overview, Subtitles, Scenes, Visual, Shorts and Edit show different results from the selected project.", "Tap a different result tab to explore it.", tab) { guideModifier ->
+            Row(Modifier.fillMaxWidth().then(guideModifier), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 tabs.forEach { item ->
                     val active = item == tab
                     Box(
@@ -1845,6 +1858,7 @@ private fun ResultsScreen(
                         Text(item, color = if (active) BlueBright else Muted, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
                     }
                 }
+            }
             }
         }
         item {
@@ -2340,4 +2354,53 @@ private fun postModelDownloadNotification(
     if (totalBytes > 0L && !completed) builder.setProgress(100, percent, false)
     if (completed) builder.setProgress(0, 0, false)
     runCatching { NotificationManagerCompat.from(context).notify(4101, builder.build()) }
+}
+
+
+// Optional, feature-local guidance. No startup gate or global sequence.
+@Composable
+private fun GuidedFeature(id: String, title: String, detail: String, instruction: String, token: String?, control: @Composable (Modifier) -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("oaflix_feature_hints_v1", android.content.Context.MODE_PRIVATE) }
+    var expanded by remember(id) { mutableStateOf(!prefs.getBoolean(id, false)) }
+    var practising by remember(id) { mutableStateOf(false) }
+    var done by remember(id) { mutableStateOf(false) }
+    var baseline by remember(id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(id) { if (!prefs.getBoolean(id, false)) prefs.edit().putBoolean(id, true).apply() }
+    LaunchedEffect(token, practising) {
+        if (practising && token != null && token != baseline) { practising = false; done = true }
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { expanded = !expanded; if (!expanded) practising = false }) { Text(if (expanded) "Hide help" else "Help", color = BlueBright, fontSize = 12.sp) }
+        }
+        if (expanded) {
+            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(detail, color = White, fontSize = 12.sp)
+                if (practising) Text(instruction, color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (done) Text("Action completed. You can keep exploring.", color = BlueBright, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!practising) TextButton(onClick = { baseline = token; done = false; practising = true }) { Text("Try it", color = BlueBright) }
+                    if (practising) TextButton(onClick = { practising = false }) { Text("Stop", color = BlueBright) }
+                }
+            }
+        }
+        control(if (practising) Modifier.border(2.dp, BlueBright, RoundedCornerShape(12.dp)) else Modifier)
+    }
+}
+
+@Composable
+private fun GuidanceTopics(topics: List<Triple<String, String, String>>, open: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Help Centre", color = White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text("Find feature explanations and open the feature when you need it.", color = Muted, fontSize = 12.sp)
+        OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) { Text(if (expanded) "Hide help topics" else "Browse help topics") }
+        if (expanded) topics.forEach { (title, detail, destination) ->
+            Text(title, color = BlueBright, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text(detail, color = White, fontSize = 12.sp)
+            TextButton(onClick = { open(destination) }) { Text("Open feature", color = BlueBright) }
+        }
+    }
 }
