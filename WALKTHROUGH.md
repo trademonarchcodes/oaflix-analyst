@@ -23,3 +23,5 @@ Draft only. The existing feature-local practice overlay is implemented separatel
 - Updates only queue new stable step IDs. Help can explicitly replay them. Never infer completion from an opened help card.
 - Analyst uses an isolated bundled sample video, survives model availability and permission errors, and must never lock users before a reliable sample flow exists.
 - Studio uses a safe training draft or an authorized deliberate operation. Role-limited moderator accounts must not see administrator-only steps.
+
+The bundled nine-second synthetic sample includes two solid-color scenes and an original spoken practice sentence. The draft provides a manual sample selection control without touching a currently selected video; mandatory automatic walkthrough gating remains outstanding.

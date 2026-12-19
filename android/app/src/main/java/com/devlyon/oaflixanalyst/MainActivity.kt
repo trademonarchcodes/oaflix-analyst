@@ -831,6 +831,17 @@ private fun AnalystApp() {
         }
     }
 
+    fun choosePracticeVideo() {
+        if (selectedVideo != null || analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) return
+        runCatching {
+            val dir = java.io.File(context.filesDir, "practice").apply { mkdirs() }
+            val file = java.io.File(dir, "OAFLIX-Practice.mp4")
+            context.assets.open("oaflix-practice.mp4").use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+            pendingDurableGrant = true // The file is in this app's own storage.
+            pendingVideoUri = Uri.fromFile(file).toString()
+        }.onFailure { selectionMessage = "Could not load the sample video. Please try again."; screen = Screen.ANALYSIS }
+    }
+
     fun chooseVideo() {
         if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
             selectionMessage = "Finish or cancel the current operation before selecting another video."
@@ -897,6 +908,7 @@ private fun AnalystApp() {
                         selectedName = if (selectedVideo == null) null else selectedName,
                         selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
                         onChooseVideo = { chooseVideo() },
+                        onChoosePracticeVideo = { choosePracticeVideo() },
                         onOpenAnalysis = { screen = Screen.ANALYSIS },
                         onOpenResults = { screen = Screen.RESULTS },
                         onOpenModels = { screen = Screen.MODELS }
@@ -1421,6 +1433,7 @@ private fun HomeScreen(
     selectedName: String?,
     selectedModelName: String?,
     onChooseVideo: () -> Unit,
+    onChoosePracticeVideo: () -> Unit,
     onOpenAnalysis: () -> Unit,
     onOpenResults: () -> Unit,
     onOpenModels: () -> Unit
@@ -1475,6 +1488,11 @@ private fun HomeScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = Blue)
                     ) {
                         Text("＋   ANALYSE A VIDEO", color = Color.White, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+                    }
+                    if (selectedName == null) {
+                        OutlinedButton(onClick = onChoosePracticeVideo, modifier = Modifier.fillMaxWidth()) {
+                            Text("Practise with sample video")
+                        }
                     }
                 }
             }
