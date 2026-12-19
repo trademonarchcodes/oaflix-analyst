@@ -264,13 +264,6 @@ private fun AnalystApp() {
     }
     val playUpdateManager = remember(context) { AppUpdateManagerFactory.create(context) }
     var playUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    var tourComplete by remember { mutableStateOf(context.getSharedPreferences("oaflix_analyst_tour", android.content.Context.MODE_PRIVATE).getBoolean("complete", false)) }
-    var tourStep by remember { mutableIntStateOf(0) }
-    var notificationPermissionDenied by remember { mutableStateOf(false) }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        notificationPermissionDenied = !granted
-        if (granted) { tourStep = 3; screen = Screen.RESULTS }
-    }
     val modelManager = remember(context) { WhisperModelManager(context) }
     var installedModelIds by remember { mutableStateOf(emptySet<String>()) }
     var activeDownloadId by remember { mutableStateOf<String?>(null) }
@@ -903,8 +896,7 @@ private fun AnalystApp() {
                         onChooseVideo = { chooseVideo() },
                         onOpenAnalysis = { screen = Screen.ANALYSIS },
                         onOpenResults = { screen = Screen.RESULTS },
-                        onOpenModels = { screen = Screen.MODELS },
-                        onOpenPermissions = { tourStep = 0; tourComplete = false }
+                        onOpenModels = { screen = Screen.MODELS }
                     )
                     Screen.ANALYSIS -> AnalysisScreen(
                         selectedName = selectedName,
@@ -1256,7 +1248,7 @@ private fun AnalystApp() {
                 }
             }
         }
-        if (analystUpdateVersion != null && tourComplete) {
+        if (analystUpdateVersion != null) {
             AlertDialog(
                 onDismissRequest = { if (!analystUpdateMandatory && analystUpdateDownloadId == null) deferAnalystUpdate() },
                 title = { Text(if (analystUpdateMandatory) "OAFLIX Analyst update required" else "OAFLIX Analyst update available", fontWeight = FontWeight.ExtraBold) },
@@ -1303,76 +1295,6 @@ private fun AnalystApp() {
             )
         }
 
-        if (authSession != null && !tourComplete) {
-            val tourTitles = listOf("WELCOME TO OAFLIX ANALYST", "YOUR FILES STAY UNDER YOUR CONTROL", "NOTIFICATIONS & BACKGROUND ANALYSIS", "EXPORTS & APP UPDATES", "YOU'RE READY")
-            val tourBodies = listOf(
-                "This guided setup is required before entering Analyst. It introduces the workspace and the permissions Android controls.",
-                "When you choose a video, Android opens its secure document picker. You select the exact video Analyst may read. Analyst does not need broad access to your photos, videos or storage.",
-                "Analyst uses a foreground notification while long video analysis runs in the background. Allow notifications so you can see progress and completion. This permission is required to finish setup on Android 13 and newer.",
-                "When you export a subtitle or clip, Android asks you where to save it. Update installation is a separate Android approval and will only be requested when you choose to install an update.",
-                "Your original video is not modified. Analysis runs on this device, and you can revisit Permissions & App Guide from the Home screen."
-            )
-            AlertDialog(
-                onDismissRequest = { },
-                title = { Text(tourTitles[tourStep], fontWeight = FontWeight.ExtraBold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("STEP ${tourStep + 1} OF ${tourTitles.size}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Text(tourBodies[tourStep], color = Muted, lineHeight = 20.sp)
-                        if (tourStep == 2 && notificationPermissionDenied) {
-                            Text("Notifications are still disabled. Enable them in Android settings, then return and tap CHECK AGAIN.", color = Color(0xFFFFC66D), fontSize = 12.sp)
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        when (tourStep) {
-                            2 -> {
-                                if (Build.VERSION.SDK_INT < 33 ||
-                                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                                    tourStep = 3
-                                    notificationPermissionDenied = false
-                                } else if (!notificationPermissionDenied) {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                                }
-                            }
-                            tourTitles.lastIndex -> {
-                                context.getSharedPreferences("oaflix_analyst_tour", android.content.Context.MODE_PRIVATE)
-                                    .edit().putBoolean("complete", true).apply()
-                                tourComplete = true
-                            }
-                            else -> {
-                                tourStep++
-                                when (tourStep) {
-                                    1 -> screen = Screen.HOME
-                                    2 -> screen = Screen.ANALYSIS
-                                    4 -> screen = Screen.SETTINGS
-                                }
-                            }
-                        }
-                    }) {
-                        Text(when {
-                            tourStep == 2 && Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && !notificationPermissionDenied -> "ALLOW NOTIFICATIONS"
-                            tourStep == 2 && notificationPermissionDenied -> "OPEN SETTINGS / CHECK AGAIN"
-                            tourStep == tourTitles.lastIndex -> "FINISH SETUP"
-                            else -> "CONTINUE"
-                        }, color = BlueBright, fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    if (tourStep == 2 && Build.VERSION.SDK_INT >= 33 && notificationPermissionDenied) {
-                        TextButton(onClick = {
-                            if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                                tourStep = 3
-                                notificationPermissionDenied = false
-                            }
-                        }) { Text("I'VE ENABLED IT") }
-                    }
-                }
-            )
-        }
         }
     }
 }
@@ -1490,8 +1412,7 @@ private fun HomeScreen(
     onChooseVideo: () -> Unit,
     onOpenAnalysis: () -> Unit,
     onOpenResults: () -> Unit,
-    onOpenModels: () -> Unit,
-    onOpenPermissions: () -> Unit
+    onOpenModels: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1593,11 +1514,6 @@ private fun HomeScreen(
                     Text(selectedModelName ?: "No model selected • Download to enable speech analysis", color = Muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 StatusPill("OPEN", "↓")
-            }
-        }
-        item {
-            OutlinedButton(onClick = onOpenPermissions, modifier = Modifier.fillMaxWidth()) {
-                Text("PERMISSIONS & APP GUIDE", color = BlueBright, fontWeight = FontWeight.Bold)
             }
         }
     }
