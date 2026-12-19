@@ -20,14 +20,30 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal object LandscapeExportSpec {
+    const val WIDTH = 1280
+    const val HEIGHT = 720
+
+    fun hasExpectedSize(width: Int, height: Int, rotation: Int): Boolean {
+        val sideways = ((rotation % 360) + 360) % 360 in setOf(90, 270)
+        return (if (sideways) height else width) == WIDTH &&
+            (if (sideways) width else height) == HEIGHT
+    }
+
+    fun retainsMedia(sourceDurationUs: Long, sourceHasAudio: Boolean, outputDurationUs: Long, outputHasAudio: Boolean): Boolean =
+        outputDurationUs > 0L && (!sourceHasAudio || outputHasAudio) &&
+            (sourceDurationUs <= 0L || kotlin.math.abs(outputDurationUs - sourceDurationUs) <= 1_000_000L)
+}
+
 /**
- * Creates a real MP4 excerpt in app-private cache. The source URI is read-only and is
+ * Creates a real MP4 excerpt or full-length landscape conversion in app-private cache. The source URI is read-only and is
  * never overwritten. The caller copies the completed output to a user-selected SAF URI.
  */
 @UnstableApi
@@ -40,26 +56,64 @@ class VideoClipExporter(context: Context) {
         endMs: Long,
         cropVertical: Boolean = false,
         onProgress: (Float) -> Unit = {}
-    ): File = withContext(Dispatchers.Main.immediate) {
+    ): File {
         require(startMs >= 0L && endMs > startMs) { "Choose a valid clip range." }
+        return render(source, startMs, endMs, cropVertical, false, onProgress)
+    }
+
+    /** Full-length 16:9 export. No time clipping, edge cropping or speech-model dependency. */
+    suspend fun exportLandscape(source: Uri, onProgress: (Float) -> Unit = {}): File {
+        val sourceInfo = withContext(Dispatchers.IO) {
+            inspectTracks { it.setDataSource(appContext, source, null) }
+        }
+        var output: File? = null
+        try {
+            val rendered = render(source, null, null, false, true, onProgress)
+            output = rendered
+            withContext(Dispatchers.IO) {
+                val info = verifyVideo(requireLandscape = true) { it.setDataSource(rendered.absolutePath) }
+                if (sourceInfo.hasAudio && !info.hasAudio)
+                    throw IOException("The landscape export lost the original audio track.")
+                // Allow ordinary encoder/container timestamp rounding, not truncated movies.
+                if (!LandscapeExportSpec.retainsMedia(sourceInfo.durationUs, sourceInfo.hasAudio, info.durationUs, info.hasAudio))
+                    throw IOException("The landscape export duration does not match the original video.")
+            }
+            return rendered
+        } catch (failure: Throwable) {
+            output?.delete()
+            throw failure
+        }
+    }
+
+    private suspend fun render(
+        source: Uri,
+        startMs: Long?,
+        endMs: Long?,
+        cropVertical: Boolean,
+        stretchLandscape: Boolean,
+        onProgress: (Float) -> Unit
+    ): File = withContext(Dispatchers.Main.immediate) {
         val outputDir = appContext.cacheDir.resolve("clip-exports").apply { mkdirs() }
         val output = outputDir.resolve("oaflix-clip-${UUID.randomUUID()}.mp4")
-        val mediaItem = MediaItem.Builder()
-            .setUri(source)
-            .setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(startMs)
-                    .setEndPositionMs(endMs)
-                    .build()
-            )
-            .build()
+        val mediaItem = MediaItem.Builder().setUri(source).apply {
+            if (startMs != null && endMs != null) {
+                setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(startMs).setEndPositionMs(endMs).build())
+            }
+        }.build()
         val editedMediaItem = EditedMediaItem.Builder(mediaItem)
             .setEffects(
                 Effects(
                     emptyList(),
-                    // Render both exports instead of relying on compressed-sample trimming.
+                    // Render the requested layout instead of relying on compressed-sample trimming.
                     // 720p is widely supported by Android's hardware encoders and players.
-                    if (cropVertical) listOf(
+                    if (stretchLandscape) listOf(
+                        Presentation.createForWidthAndHeight(
+                            LandscapeExportSpec.WIDTH,
+                            LandscapeExportSpec.HEIGHT,
+                            Presentation.LAYOUT_STRETCH_TO_FIT
+                        )
+                    ) else if (cropVertical) listOf(
                         Presentation.createForWidthAndHeight(
                             720,
                             1280,
@@ -88,7 +142,7 @@ class VideoClipExporter(context: Context) {
                     ) {
                         output.delete()
                         if (continuation.isActive) continuation.resumeWithException(
-                            IOException("Clip export failed: ${exportException.message ?: "unsupported video format"}", exportException)
+                            IOException("MP4 export failed: ${exportException.message ?: "unsupported video format"}", exportException)
                         )
                     }
                 })
@@ -121,8 +175,25 @@ class VideoClipExporter(context: Context) {
         }
     }
 
+    private data class TrackInfo(val durationUs: Long, val hasAudio: Boolean)
+
+    // Inspect the source without any decoding, transcription or changes to its URI.
+    private fun inspectTracks(open: (MediaExtractor) -> Unit): TrackInfo {
+        val extractor = MediaExtractor()
+        try {
+            open(extractor)
+            val formats = (0 until extractor.trackCount).map(extractor::getTrackFormat)
+            val video = formats.firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+                ?: throw IOException("The selected file has no video track.")
+            val duration = if (video.containsKey(MediaFormat.KEY_DURATION)) video.getLong(MediaFormat.KEY_DURATION) else -1L
+            return TrackInfo(duration, formats.any { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true })
+        } finally {
+            extractor.release()
+        }
+    }
+
     // Inspect the actual MP4 container and a readable video sample, not just its filename.
-    private fun verifyVideo(open: (MediaExtractor) -> Unit) {
+    private fun verifyVideo(requireLandscape: Boolean = false, open: (MediaExtractor) -> Unit): TrackInfo {
         val extractor = MediaExtractor()
         try {
             open(extractor)
@@ -132,17 +203,28 @@ class VideoClipExporter(context: Context) {
             val format = extractor.getTrackFormat(videoTrack)
             if (!format.containsKey(MediaFormat.KEY_DURATION) || format.getLong(MediaFormat.KEY_DURATION) <= 0L)
                 throw IOException("The exported video has no valid duration.")
+            if (requireLandscape) {
+                val width = format.getInteger(MediaFormat.KEY_WIDTH)
+                val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+                val rotation = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
+                if (!LandscapeExportSpec.hasExpectedSize(width, height, rotation))
+                    throw IOException("The export did not produce the expected 1280 × 720 landscape video.")
+            }
+            val hasAudio = (0 until extractor.trackCount).any { index ->
+                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            }
             extractor.selectTrack(videoTrack)
             if (extractor.sampleTime < 0L) throw IOException("The exported video contains no readable frames.")
+            return TrackInfo(format.getLong(MediaFormat.KEY_DURATION), hasAudio)
         } finally {
             extractor.release()
         }
     }
 
-    suspend fun copyTo(file: File, destination: Uri) = withContext(Dispatchers.IO) {
+    suspend fun copyTo(file: File, destination: Uri, requireLandscape: Boolean = false) = withContext(Dispatchers.IO) {
         try {
             if (!file.isFile || file.length() <= 0L) throw IOException("The export is empty. Please export again.")
-            verifyVideo { it.setDataSource(file.absolutePath) }
+            val expected = verifyVideo(requireLandscape) { it.setDataSource(file.absolutePath) }
             val resolver = appContext.contentResolver
             // Explicitly truncate any previous content, and close the output before reopening it.
             val output = try {
@@ -151,14 +233,28 @@ class VideoClipExporter(context: Context) {
                 resolver.openOutputStream(destination, "wt")
             } ?: throw IOException("The selected destination could not be opened.")
             val copied = output.use { stream ->
-                file.inputStream().use { input -> input.copyTo(stream, 128 * 1024) }
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(128 * 1024)
+                    var total = 0L
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        stream.write(buffer, 0, count)
+                        total += count
+                    }
+                    total
+                }
             }
             if (copied != file.length()) throw IOException("The saved clip is incomplete. Please export again.")
             resolver.openAssetFileDescriptor(destination, "r")?.use { descriptor ->
                 if (descriptor.length >= 0L && descriptor.length != copied)
                     throw IOException("The stored clip does not match the completed export.")
             }
-            verifyVideo { it.setDataSource(appContext, destination, null) }
+            val saved = verifyVideo(requireLandscape) { it.setDataSource(appContext, destination, null) }
+            if (requireLandscape && (saved.hasAudio != expected.hasAudio ||
+                    saved.durationUs != expected.durationUs))
+                throw IOException("The saved video does not match the completed export.")
         } finally {
             file.delete()
         }
