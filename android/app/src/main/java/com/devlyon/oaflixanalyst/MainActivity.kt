@@ -437,11 +437,76 @@ private fun AnalystApp() {
     var clipExportJob by remember { mutableStateOf<Job?>(null) }
     var savedClipUri by remember { mutableStateOf<Uri?>(null) }
     var savedClipName by remember { mutableStateOf("") }
+    // Share the busy lock with clip export, but keep the full-video status separate.
+    var pendingLandscapeSource by rememberSaveable { mutableStateOf<String?>(null) }
+    var landscapeProgress by remember { mutableFloatStateOf(0f) }
+    var landscapeMessage by remember { mutableStateOf<String?>(null) }
+    var landscapeError by remember { mutableStateOf<String?>(null) }
+    var landscapeSavedUri by remember { mutableStateOf<Uri?>(null) }
+    var landscapeRunning by remember { mutableStateOf(false) }
+    var pendingLandscapeDestination by rememberSaveable { mutableStateOf<String?>(null) }
+    val landscapeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { destination ->
+        if (destination == null) pendingLandscapeSource = null
+        else pendingLandscapeDestination = destination.toString()
+    }
+    LaunchedEffect(pendingLandscapeDestination, authSession?.email) {
+        if (authSession == null) return@LaunchedEffect
+        val destination = pendingLandscapeDestination?.let(Uri::parse) ?: return@LaunchedEffect
+        val requestedSource = pendingLandscapeSource?.let(Uri::parse)
+        pendingLandscapeDestination = null
+        pendingLandscapeSource = null
+        if (requestedSource != null && destination != requestedSource &&
+            authSession != null && clipExportJob?.isActive != true && analysisSnapshot?.isBusy != true &&
+            AnalysisForegroundService.currentSnapshot(context)?.isBusy != true) {
+            landscapeProgress = 0f
+            landscapeError = null
+            landscapeSavedUri = null
+            landscapeMessage = "Converting full video to 16:9…"
+            landscapeRunning = true
+            clipExportJob = scope.launch {
+                var output: java.io.File? = null
+                var saved = false
+                try {
+                    // No audio model or analysis is needed; this reads the selected video directly.
+                    output = clipExporter.exportLandscape(requestedSource) { landscapeProgress = it }
+                    landscapeMessage = "Saving and checking landscape MP4…"
+                    clipExporter.copyTo(output, destination, requireLandscape = true)
+                    output = null
+                    landscapeSavedUri = destination
+                    landscapeProgress = 1f
+                    landscapeMessage = "Saved and checked: 1280 × 720 landscape MP4."
+                    saved = true
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    landscapeMessage = "Conversion cancelled. Your original video is unchanged."
+                    throw cancelled
+                } catch (failure: Exception) {
+                    landscapeMessage = null
+                    landscapeError = failure.message ?: "Could not convert or save the video."
+                } finally {
+                    output?.delete()
+                    if (!saved) {
+                        // CreateDocument returns a new file. Never remove the original source.
+                        val removed = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                            runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, destination) }
+                                .getOrDefault(false)
+                        }
+                        if (!removed) landscapeError = (landscapeError ?: "Conversion did not finish.") +
+                            " Delete the incomplete destination file before retrying."
+                    }
+                    landscapeRunning = false
+                    clipExportJob = null
+                }
+            }
+        } else {
+            landscapeError = "Could not begin conversion. Choose the source and save a new file again."
+        }
+    }
+
     val clipExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { destination ->
         val request = pendingClip
         pendingClip = null
         val source = selectedVideo
-        if (destination != null && request != null && source != null && clipExportJob?.isActive != true) {
+        if (destination != null && request != null && source != null && clipExportJob?.isActive != true && analysisSnapshot?.isBusy != true && !landscapeRunning) {
             clipExportProgress = 0f
             savedClipUri = null
             savedClipName = ""
@@ -729,7 +794,7 @@ private fun AnalystApp() {
         val uri = pendingVideoUri?.let(Uri::parse) ?: return@LaunchedEffect
         val durableGrant = pendingDurableGrant
         pendingVideoUri = null
-        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
             selectionMessage = "Finish or cancel the current operation before selecting another video."
             screen = Screen.ANALYSIS
             return@LaunchedEffect
@@ -744,6 +809,10 @@ private fun AnalystApp() {
             analysisSnapshot = null
             restoredSourceUri = uri.toString()
             selectedVideo = uri
+            landscapeSavedUri = null
+            landscapeMessage = null
+            landscapeError = null
+            landscapeProgress = 0f
             selectedName = uri.lastPathSegment?.substringAfterLast('/')?.take(48) ?: "Selected video"
             // Store only the selected URI and label, before any native media work.
             val prefs = selectionPrefs.edit().clear()
@@ -767,7 +836,7 @@ private fun AnalystApp() {
     }
 
     fun chooseVideo() {
-        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
             selectionMessage = "Finish or cancel the current operation before selecting another video."
             screen = Screen.ANALYSIS
             return
@@ -844,6 +913,36 @@ private fun AnalystApp() {
                         inspection = inspection,
                         inspectionError = inspectionError,
                         selectionMessage = selectionMessage,
+                        isExportingVideo = clipExportJob?.isActive == true || landscapeRunning,
+                        isConvertingLandscape = landscapeRunning,
+                        landscapeProgress = landscapeProgress,
+                        landscapeMessage = landscapeMessage,
+                        landscapeError = landscapeError,
+                        landscapeSavedUri = landscapeSavedUri,
+                        onConvertLandscape = {
+                            val source = selectedVideo
+                            if (source != null && inspection != null && analysisSnapshot?.isBusy != true &&
+                                clipExportJob?.isActive != true && !landscapeRunning && pendingLandscapeSource == null) {
+                                pendingLandscapeSource = source.toString()
+                                val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                    .take(60).ifBlank { "OAFLIX-video" }
+                                runCatching { landscapeLauncher.launch(name + "-landscape-16x9.mp4") }.onFailure {
+                                    pendingLandscapeSource = null
+                                    landscapeError = "Android could not open the save dialog. Try again."
+                                }
+                            }
+                        },
+                        onCancelLandscape = { if (landscapeRunning) clipExportJob?.cancel() },
+                        onOpenLandscape = {
+                            landscapeSavedUri?.let { uri ->
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                }.onFailure {
+                                    landscapeError = "The MP4 is saved. Open it in your Files app."
+                                }
+                            }
+                        },
                         onRetryInspection = { inspectionAttempt++ },
                         onChooseVideo = { chooseVideo() },
                         onOpenResults = { screen = Screen.RESULTS },
@@ -864,7 +963,7 @@ private fun AnalystApp() {
                             val modelId = selectedModelId
                             val duration = inspection?.durationMs
                             if (source != null && modelId != null && duration != null &&
-                                analysisSnapshot?.isBusy != true) {
+                                analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning) {
                                 persistEdits()
                                 clearEditorSession()
                                 analysisError = null
@@ -918,11 +1017,14 @@ private fun AnalystApp() {
                         clipExportError = clipExportError,
                         savedClipUri = savedClipUri,
                         savedClipName = savedClipName,
-                        isExportingClip = clipExportJob?.isActive == true,
+                        isExportingClip = clipExportJob?.isActive == true && !landscapeRunning,
+                        clipExportBlocked = analysisSnapshot?.isBusy == true || landscapeRunning,
                         onExportClip = { start, end, name, vertical ->
                             val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "OAFLIX-clip" } + ".mp4"
-                            pendingClip = ClipExportRequest(start, end, safeName, vertical)
-                            clipExportLauncher.launch(safeName)
+                            if (analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning) {
+                                pendingClip = ClipExportRequest(start, end, safeName, vertical)
+                                clipExportLauncher.launch(safeName)
+                            }
                         },
                         transcription = transcription,
                         sceneAnalysis = sceneAnalysis,
@@ -1067,6 +1169,12 @@ private fun AnalystApp() {
                         signedInEmail = authSession?.email.orEmpty(),
                         signedInRole = authSession?.role.orEmpty(),
                         onSignOut = {
+                            clipExportJob?.cancel()
+                            pendingLandscapeSource = null
+                            pendingLandscapeDestination = null
+                            landscapeSavedUri = null
+                            landscapeMessage = null
+                            landscapeError = null
                             persistEdits(explicit = true)
                             clearEditorSession()
                             analysisSnapshot = null
@@ -1503,6 +1611,15 @@ private fun AnalysisScreen(
     inspection: VideoInspection?,
     inspectionError: String?,
     selectionMessage: String?,
+    isExportingVideo: Boolean,
+    isConvertingLandscape: Boolean,
+    landscapeProgress: Float,
+    landscapeMessage: String?,
+    landscapeError: String?,
+    landscapeSavedUri: Uri?,
+    onConvertLandscape: () -> Unit,
+    onCancelLandscape: () -> Unit,
+    onOpenLandscape: () -> Unit,
     onRetryInspection: () -> Unit,
     onChooseVideo: () -> Unit,
     onOpenResults: () -> Unit,
@@ -1558,13 +1675,13 @@ private fun AnalysisScreen(
         }
         item {
             if (videoUri != null) {
-                if (inspection != null && !isRunning) {
+                if (inspection != null && !isRunning && !isExportingVideo) {
                     VideoPreview(videoUri = videoUri, title = selectedName)
                 } else {
                     Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(selectedName, color = White, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                        Text(if (isRunning) "Preview paused during analysis" else if (inspectionError != null) "Video selected • details unavailable" else "Video selected • reading details",
+                        Text(if (isRunning || isExportingVideo) "Preview paused during processing" else if (inspectionError != null) "Video selected • details unavailable" else "Video selected • reading details",
                             color = Muted, fontSize = 12.sp)
                     }
                 }
@@ -1585,7 +1702,7 @@ private fun AnalysisScreen(
                 )
                 if (!inspection.isLandscape) {
                     Text(
-                        "Portrait and square formats are intended for Shorts. Full-length OAFLIX videos should be landscape; the original file will not be cropped or changed.",
+                        "For full-length OAFLIX uploads, convert to landscape below. Your original file will not be cropped or changed.",
                         color = Color(0xFFFFC66D), fontSize = 11.sp, lineHeight = 16.sp
                     )
                 }
@@ -1598,8 +1715,33 @@ private fun AnalysisScreen(
                 Text("Reading video details…", color = Muted, fontSize = 11.sp)
             }
             if (selectionMessage != null) Text(selectionMessage, color = Color(0xFFFFC66D), fontSize = 11.sp)
-            if (!isRunning && hasVideo) OutlinedButton(onClick = onChooseVideo, modifier = Modifier.fillMaxWidth()) {
+            if (!isRunning && hasVideo) OutlinedButton(onClick = onChooseVideo, enabled = !isExportingVideo, modifier = Modifier.fillMaxWidth()) {
                 Text("SELECT ANOTHER VIDEO")
+            }
+        }
+        if ((inspection != null && !inspection.isLandscape) || isConvertingLandscape || landscapeMessage != null || landscapeError != null) item {
+            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(15.dp)).padding(15.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("LANDSCAPE CONVERSION", color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Stretch the entire video to 1280 × 720 (16:9). All edges remain visible, with no black bars. People and objects will look wider.",
+                    color = Muted, fontSize = 12.sp, lineHeight = 16.sp)
+                Text("Saves a separate MP4 on your device. No offline speech model or completed analysis required.",
+                    color = Muted, fontSize = 11.sp)
+                if (isConvertingLandscape) {
+                    LinearProgressIndicator(progress = { landscapeProgress }, modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
+                    Text("${(landscapeProgress * 100).toInt()}%", color = BlueBright, fontSize = 12.sp)
+                    OutlinedButton(onClick = onCancelLandscape, modifier = Modifier.fillMaxWidth()) { Text("CANCEL CONVERSION") }
+                } else {
+                    Button(onClick = onConvertLandscape, modifier = Modifier.fillMaxWidth(),
+                        enabled = hasVideo && inspection != null && !isRunning && !isExportingVideo) {
+                        Text("STRETCH TO LANDSCAPE 16:9", fontWeight = FontWeight.Bold)
+                    }
+                    if (landscapeSavedUri != null) {
+                        OutlinedButton(onClick = onOpenLandscape, modifier = Modifier.fillMaxWidth()) { Text("OPEN SAVED MP4") }
+                    }
+                }
+                landscapeMessage?.let { Text(it, color = BlueBright, fontSize = 12.sp) }
+                landscapeError?.let { Text(it, color = Color(0xFFFF9B9B), fontSize = 12.sp) }
             }
         }
         item {
@@ -1662,7 +1804,7 @@ private fun AnalysisScreen(
         item {
             Button(
                 onClick = when { isRunning -> onCancelAnalysis; hasTranscript -> onOpenResults; hasVideo && isModelInstalled -> onStartAnalysis; hasVideo -> onOpenModels; else -> onChooseVideo },
-                enabled = !isCancelling && (isRunning || hasTranscript || !hasVideo || !isModelInstalled || inspection != null),
+                enabled = !isCancelling && !isExportingVideo && (isRunning || hasTranscript || !hasVideo || !isModelInstalled || inspection != null),
                 modifier = Modifier.fillMaxWidth().height(54.dp),
                 shape = RoundedCornerShape(15.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Blue)
@@ -1692,6 +1834,7 @@ private fun ResultsScreen(
     savedClipUri: Uri?,
     savedClipName: String,
     isExportingClip: Boolean,
+    clipExportBlocked: Boolean,
     onExportClip: (Long, Long, String, Boolean) -> Unit,
     transcription: TranscriptionResult?,
     sceneAnalysis: SceneAnalysisResult?,
@@ -1888,7 +2031,7 @@ private fun ResultsScreen(
                                         Text("Visual difference ${(change.visualDifference * 100).toInt()}%", color = Muted, fontSize = 10.sp)
                                     }
                                 }
-                                Button(onClick = { onExportClip(change.timestampMs, clipEnd, "OAFLIX-scene-${index + 1}", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && clipEnd > change.timestampMs && !isExportingClip) {
+                                Button(onClick = { onExportClip(change.timestampMs, clipEnd, "OAFLIX-scene-${index + 1}", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && clipEnd > change.timestampMs && !isExportingClip && !clipExportBlocked) {
                                     Text("EXPORT SCENE MP4", fontWeight = FontWeight.Bold)
                                 }
                             }
@@ -1929,7 +2072,7 @@ private fun ResultsScreen(
                                 Text("Centre-crops to a vertical frame for Shorts.", color = Muted, fontSize = 10.sp)
                             }
                         }
-                        Button(onClick = { onExportClip(customStart!!, customEnd!!, "OAFLIX-custom-short", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && customRangeValid && !isExportingClip) {
+                        Button(onClick = { onExportClip(customStart!!, customEnd!!, "OAFLIX-custom-short", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && customRangeValid && !isExportingClip && !clipExportBlocked) {
                             Text("EXPORT CUSTOM MP4", fontWeight = FontWeight.Bold)
                         }
                         shortsCandidates.sortedByDescending { it.highlightScore }.forEachIndexed { index, candidate ->
