@@ -93,16 +93,29 @@ internal class FeatureSpotlight(
         val previous = RectF(hole)
         hole.setEmpty()
         if (next != null && next.intersect(0f, 0f, width.toFloat(), height.toFloat())) hole.set(next)
+        val layout=panel.layoutParams as LayoutParams
+        val preferredWidth=(width-dp(32)).coerceAtLeast(dp(120)).coerceAtMost(dp(420))
+        if (layout.width != preferredWidth) {layout.width=preferredWidth;panel.layoutParams=layout}
         val panelHeight = panel.height
         if (panelHeight > 0) {
             val lower = hole.bottom + dp(12)
             val upper = hole.top - panelHeight - dp(12)
+            val sideRight=hole.right+dp(12)+preferredWidth<=width-dp(12)
+            val sideLeft=hole.left-dp(12)-preferredWidth>=dp(12)
             val y = when {
                 hole.isEmpty -> (height - panelHeight) / 2f
                 lower + panelHeight <= height - dp(12) -> lower
                 upper >= dp(12) -> upper
+                sideRight || sideLeft -> (height-panelHeight)/2f
                 else -> (height - panelHeight - dp(12)).toFloat()
             }.coerceAtLeast(0f)
+            val x=when {
+                hole.isEmpty || lower+panelHeight<=height-dp(12) || upper>=dp(12) -> (width-preferredWidth)/2f
+                sideRight -> hole.right+dp(12)
+                sideLeft -> hole.left-dp(12)-preferredWidth
+                else -> (width-preferredWidth)/2f
+            }
+            if(panel.x!=x) panel.x=x
             if (panel.translationY != y) panel.translationY = y
         }
         if (previous != hole) invalidate()
@@ -129,9 +142,9 @@ internal class FeatureSpotlight(
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            val inPanel = event.x >= panel.left && event.x <= panel.right &&
+            val inPanel = event.x >= panel.x && event.x <= panel.x + panel.width &&
                 event.y >= panel.y && event.y <= panel.y + panel.height
-            if (!inPanel && !completed && hole.contains(event.x, event.y)) return false
+            if (!inPanel && !completed && (hole.isEmpty || hole.contains(event.x, event.y))) return false
         }
         // The original hierarchy is only reachable through the spotlight.
         super.dispatchTouchEvent(event)

@@ -17,6 +17,7 @@ internal fun Modifier.walkthroughSpotlight(step: String, title: String, instruct
     accent: Int, visible: Boolean = true): Modifier {
     val guide = LocalWalkthrough.current
     val active = visible && guide?.session?.current == step
+    if (!active) return this
     val root = LocalView.current.rootView as? ViewGroup
     var bounds by remember { mutableStateOf<RectF?>(null) }
     val targetAvailable = bounds?.let { !it.isEmpty } == true

@@ -16,4 +16,20 @@ public class WalkthroughProgressTest {
         WalkthroughProgress optional = new WalkthroughProgress(steps,true,Collections.singleton("old"),Collections.emptySet(),x -> {});
         assertTrue(optional.skipRemaining()); assertTrue(optional.isFinished()); optional.replay(); assertEquals("old",optional.current().id);
     }
+    @Test public void persistedCompletionSurvivesRestartButPartialMediaEvidenceDoesNot() {
+        List<WalkthroughProgress.Step> steps=Arrays.asList(new WalkthroughProgress.Step("first","opened"),new WalkthroughProgress.Step("media","loaded","exported"));
+        Set<String> saved=new HashSet<>();
+        WalkthroughProgress progress=new WalkthroughProgress(steps,false,Collections.emptySet(),Collections.emptySet(),state->{saved.clear();saved.addAll(state.completedIds());});
+        assertTrue(progress.record("first","opened"));
+        assertTrue(progress.advance());
+        assertTrue(progress.record("media","loaded"));
+        assertTrue(progress.hasEvidence("loaded"));
+        WalkthroughProgress restored=new WalkthroughProgress(steps,false,saved,Collections.emptySet(),state->{});
+        assertEquals("media",restored.current().id);
+        assertFalse(restored.hasEvidence("loaded"));
+        assertTrue(restored.record("media","exported"));
+        assertFalse(restored.advance());
+        assertTrue(restored.record("media","loaded"));
+        assertTrue(restored.advance());
+    }
 }

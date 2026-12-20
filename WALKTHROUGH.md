@@ -1,6 +1,6 @@
 # Spotlight walkthrough integration contract
 
-Draft only. The existing feature-local practice overlay is implemented separately. Do not enable automatic startup or a mandatory gate until every event in this contract is wired to real, tested controls. Each ID is stable across releases; completion is scoped to account and role. Only events from actual successful actions qualify. Never perform a moderation, upload, or publish operation on the user’s behalf.
+Draft pull request. The multi-step coordinator now starts after authentication and connects to native app controls. Feature-local contextual help remains available. Do not merge or ship until the on-device checklist below is verified; a build or unit test is not an end-to-end walkthrough test. Each ID is stable across releases; completion is scoped to account and role. Only events from actual successful actions qualify. Never perform a moderation, upload, or publish operation on the user’s behalf.
 
 ## Analyst (8 actions; mandatory)
 
@@ -24,4 +24,6 @@ Draft only. The existing feature-local practice overlay is implemented separatel
 - Analyst uses an isolated bundled sample video, survives model availability and permission errors, and must never lock users before a reliable sample flow exists.
 - Studio uses a safe training draft or an authorized deliberate operation. Role-limited moderator accounts must not see administrator-only steps.
 
-The bundled nine-second synthetic sample includes two solid-color scenes and an original spoken practice sentence. The draft provides a manual sample selection control without touching a currently selected video; mandatory automatic walkthrough gating remains outstanding.
+The bundled nine-second synthetic sample is isolated from user media. The sample path uses actual local frame analysis and manual caption editing without requiring a speech-model download. Speech-recognition and semantic synopsis are not simulated. If the temporary sample is lost, the user must restore it before proceeding; existing user media is never silently replaced.
+
+Progress is saved on Continue per account and role, using stable step identifiers. A skipped optional walkthrough is remembered; Help explicitly replays it. Interrupted partial evidence is discarded rather than crediting an unfinished operation. No walkthrough invokes a moderation, publication, or submission operation automatically.
