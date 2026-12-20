@@ -44,6 +44,7 @@ public final class WalkthroughProgress {
         evidence.add(actualSuccessfulAction);
         return true;
     }
+    public boolean hasEvidence(String action) { return evidence.contains(action); }
     public boolean canContinue() { Step step = current(); return step != null && evidence.containsAll(step.required); }
     public boolean advance() {
         if (!canContinue()) return false;

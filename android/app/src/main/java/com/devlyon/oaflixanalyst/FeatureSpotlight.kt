@@ -26,6 +26,8 @@ internal class FeatureSpotlight(
     private val title: String,
     private val instruction: String,
     private val accent: Int,
+    private val mandatory: Boolean = false,
+    private val onSkip: (() -> Unit)? = null,
     private val onClose: () -> Unit
 ) : FrameLayout(host.context), ViewTreeObserver.OnPreDrawListener {
     private val origin = IntArray(2)
@@ -49,6 +51,7 @@ internal class FeatureSpotlight(
     }
     private val action = Button(context).apply {
         text = "Stop practice"
+        if (mandatory || onSkip != null) visibility = GONE
         setOnClickListener { onClose() }
     }
 
@@ -60,6 +63,7 @@ internal class FeatureSpotlight(
         })
         panel.addView(message)
         panel.addView(action)
+        onSkip?.let { skip -> panel.addView(Button(context).apply { text = "Skip walkthrough"; setOnClickListener { skip() } }) }
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             leftMargin = dp(16); rightMargin = dp(16)
         })
@@ -74,6 +78,7 @@ internal class FeatureSpotlight(
         completed = true
         message.text = "Action completed. Continue when you're ready."
         action.text = "Continue"
+        action.visibility = VISIBLE
         invalidate()
     }
 
