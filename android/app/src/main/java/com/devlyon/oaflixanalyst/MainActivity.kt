@@ -1697,7 +1697,9 @@ private fun AnalysisScreen(
                 if (current=="analyst.progress" && practiceSource && inspection!=null) {
                     Column(Modifier.fillMaxWidth().walkthroughSpotlight("analyst.progress","Analysis progress","Wait for successful processing. If it fails, retry the scan.",BlueBright.toArgb())) {
                         Text(stage); LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())
-                        if (!isRunning && !practiceResultsReady) Button(onClick=onStartAnalysis,enabled=inspection!=null){Text("Retry sample analysis")}
+                        if (error!=null) Text(error,color=Color(0xFFFFB4AB))
+                        if (isRunning) OutlinedButton(onClick=onCancelAnalysis,enabled=!isCancelling){Text("Cancel analysis")}
+                        else if (!practiceResultsReady) Button(onClick=onStartAnalysis,enabled=inspection!=null){Text("Retry sample analysis")}
                     }
                 }
                 if (current=="analyst.review" && practiceResultsReady) {
