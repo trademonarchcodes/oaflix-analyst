@@ -1,5 +1,8 @@
 package com.devlyon.oaflixanalyst
 
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.toArgb
 import android.app.Activity
 import android.content.Intent
 import android.app.NotificationChannel
@@ -231,6 +234,13 @@ private fun AnalystApp() {
     val selectionPrefs = remember(context) { context.getSharedPreferences("oaflix_analyst_selected_video", android.content.Context.MODE_PRIVATE) }
     val authPrefs = remember(context) { context.getSharedPreferences("oaflix_analyst_session", android.content.Context.MODE_PRIVATE) }
     var authSession by remember { mutableStateOf<AnalystAuthSession?>(null) }
+    var guideRevision by remember { mutableIntStateOf(0) }
+    val guide = remember(authSession?.email,authSession?.role) {
+        authSession?.let { session ->
+            WalkthroughSession(context,session.email.lowercase(),"analyst."+session.role,analystWalkthroughSteps,false){guideRevision++}
+        }
+    }
+    val guideUi = guide?.let {WalkthroughUi(it,guideRevision,true)}
     var authChecking by remember { mutableStateOf(true) }
     var authMessage by remember { mutableStateOf<String?>(null) }
     var authBusy by remember { mutableStateOf(false) }
@@ -296,6 +306,25 @@ private fun AnalystApp() {
     var analysisProgress by remember { mutableFloatStateOf(0f) }
     var analysisStage by remember { mutableStateOf("Ready") }
     var analysisError by remember { mutableStateOf<String?>(null) }
+    val practiceSource = selectedVideo?.scheme=="file" && selectedVideo?.path == java.io.File(context.filesDir,"practice/OAFLIX-Practice.mp4").path
+    val step = guide?.current
+    val practiceResultsReady = practiceSource && inspection != null &&
+        analysisSnapshot?.sourceUri == selectedVideo.toString() && analysisSnapshot?.modelId == PRACTICE_MODEL &&
+        analysisSnapshot?.status == "completed" && transcription != null
+    LaunchedEffect(step) {
+        when (step) {
+            "analyst.review", "analyst.shorts-scenes" -> resultTab="Overview"
+            "analyst.subtitles-export" -> resultTab="Edit"
+        }
+    }
+    LaunchedEffect(step, guideRevision, practiceResultsReady) {
+        val page = practicePage(step, guide?.complete == true, practiceResultsReady)
+        if (page != null) screen = Screen.valueOf(page.name)
+    }
+    LaunchedEffect(step,practiceSource,inspection,practiceResultsReady) {
+        if (practiceSource && inspection != null) guide?.record("analyst.sample","sample-ready")
+        if (practiceResultsReady) guide?.record("analyst.progress","analysis-completed")
+    }
 
     fun clearEditorSession() {
         activeDraftKey = null
@@ -514,6 +543,7 @@ private fun AnalystApp() {
                     output = null
                     clipExportProgress = 1f
                     savedClipUri = destination
+                    if (practiceSource) guide?.record("analyst.shorts-scenes","short-exported")
                     savedClipName = request.fileName
                     clipExportMessage = "Saved and checked " + request.fileName + "."
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -535,7 +565,7 @@ private fun AnalystApp() {
             runCatching { withContext(Dispatchers.IO) {
                 context.contentResolver.openOutputStream(uri, "w")?.use { SubtitleFormatter.writeSrt(segments, it) }
                     ?: throw IOException("The subtitle file could not be created.")
-            } }.onSuccess { modelMessage = "SRT subtitles exported successfully." }
+            } }.onSuccess { modelMessage = "SRT subtitles exported successfully."; if (practiceSource) guide?.record("analyst.subtitles-export","result-exported") }
                 .onFailure { modelError = it.message ?: "Subtitle export failed." }
         }
     }
@@ -545,7 +575,7 @@ private fun AnalystApp() {
             runCatching { withContext(Dispatchers.IO) {
                 context.contentResolver.openOutputStream(uri, "w")?.use { SubtitleFormatter.writeWebVtt(segments, it) }
                     ?: throw IOException("The subtitle file could not be created.")
-            } }.onSuccess { modelMessage = "WebVTT subtitles exported successfully." }
+            } }.onSuccess { modelMessage = "WebVTT subtitles exported successfully."; if (practiceSource) guide?.record("analyst.subtitles-export","result-exported") }
                 .onFailure { modelError = it.message ?: "Subtitle export failed." }
         }
     }
@@ -715,8 +745,10 @@ private fun AnalystApp() {
         val initial = AnalysisForegroundService.currentSnapshot(context)
         if (initial != null) {
             applySnapshot(initial)
-            if (initial.isBusy || initial.status == "cancelled") screen = Screen.ANALYSIS
-            else if (initial.status == "completed") screen = Screen.RESULTS
+            if (guide?.current == null) {
+                if (initial.isBusy || initial.status == "cancelled") screen = Screen.ANALYSIS
+                else if (initial.status == "completed") screen = Screen.RESULTS
+            }
         } else if (selectedVideo == null && selectionPrefs.getString("owner", null) == email) {
             val savedUri = selectionPrefs.getString("uri", null)
             if (!savedUri.isNullOrBlank()) {
@@ -733,7 +765,7 @@ private fun AnalystApp() {
                     snapshot.status == "failed" || snapshot.status == "cancelled") {
                     val wasCompleted = analysisSnapshot?.status == "completed"
                     applySnapshot(snapshot)
-                    if (snapshot.status == "completed" && !wasCompleted) screen = Screen.RESULTS
+                    if (snapshot.status == "completed" && !wasCompleted && guide?.current == null) screen = Screen.RESULTS
                 }
             }
         }
@@ -828,6 +860,25 @@ private fun AnalystApp() {
         }
     }
 
+    var confirmPracticeReplacement by remember { mutableStateOf(false) }
+    fun choosePracticeVideo(confirmed: Boolean = false) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
+            selectionMessage = "Finish or cancel the current operation before loading the practice video."
+            return
+        }
+        if (selectedVideo != null && !practiceSource && !confirmed) {
+            confirmPracticeReplacement = true
+            return
+        }
+        runCatching {
+            val dir = java.io.File(context.filesDir, "practice").apply { mkdirs() }
+            val file = java.io.File(dir, "OAFLIX-Practice.mp4")
+            context.assets.open("oaflix-practice.mp4").use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+            pendingDurableGrant = true // The file is in this app's own storage.
+            pendingVideoUri = Uri.fromFile(file).toString()
+        }.onFailure { selectionMessage = "Could not load the sample video. Please try again."; screen = Screen.ANALYSIS }
+    }
+
     fun chooseVideo() {
         if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
             selectionMessage = "Finish or cancel the current operation before selecting another video."
@@ -850,6 +901,14 @@ private fun AnalystApp() {
             onSurface = White
         )
     ) {
+        CompositionLocalProvider(LocalWalkthrough provides guideUi) {
+        if (confirmPracticeReplacement) {
+            androidx.compose.material3.AlertDialog(onDismissRequest={confirmPracticeReplacement=false},
+                title={Text("Switch to practice video?")},
+                text={Text("Save or export your current results first. This switches the temporary analysis workspace to the bundled sample; the original video and existing exported files are not changed.")},
+                confirmButton={androidx.compose.material3.TextButton(onClick={confirmPracticeReplacement=false;choosePracticeVideo(true)}){Text("Switch to sample")}},
+                dismissButton={androidx.compose.material3.TextButton(onClick={confirmPracticeReplacement=false}){Text("Cancel")}})
+        }
         if (authChecking) {
             Box(Modifier.fillMaxSize().background(Night), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -894,7 +953,8 @@ private fun AnalystApp() {
                         selectedName = if (selectedVideo == null) null else selectedName,
                         selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
                         onChooseVideo = { chooseVideo() },
-                        onOpenAnalysis = { screen = Screen.ANALYSIS },
+                        onChoosePracticeVideo = { choosePracticeVideo() },
+                        onOpenAnalysis = { screen = Screen.ANALYSIS; guide?.record("analyst.dashboard","workspace-opened") },
                         onOpenResults = { screen = Screen.RESULTS },
                         onOpenModels = { screen = Screen.MODELS }
                     )
@@ -937,9 +997,12 @@ private fun AnalystApp() {
                         },
                         onRetryInspection = { inspectionAttempt++ },
                         onChooseVideo = { chooseVideo() },
-                        onOpenResults = { screen = Screen.RESULTS },
+                        onChoosePracticeVideo = { choosePracticeVideo() },
+                        practiceSource = practiceSource,
+                        practiceResultsReady = practiceResultsReady,
+                        onOpenResults = { screen = Screen.RESULTS; if (practiceResultsReady) guide?.record("analyst.review","review-opened") },
                         selectedModelName = modelManager.availableModels.firstOrNull { it.id == selectedModelId }?.displayName,
-                        isModelInstalled = selectedModelId?.let { it in installedModelIds } == true,
+                        isModelInstalled = (practiceSource && guide?.current != null) || selectedModelId?.let { it in installedModelIds } == true,
                         isRunning = analysisSnapshot?.isBusy == true,
                         isCancelling = analysisSnapshot?.status == "cancelling",
                         isCompleted = analysisSnapshot?.status == "completed",
@@ -952,7 +1015,7 @@ private fun AnalystApp() {
                         shortsCandidates = shortsCandidates,
                         onStartAnalysis = {
                             val source = selectedVideo
-                            val modelId = selectedModelId
+                            val modelId = if (practiceSource && guide?.current != null) PRACTICE_MODEL else selectedModelId
                             val duration = inspection?.durationMs
                             if (source != null && modelId != null && duration != null &&
                                 analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning) {
@@ -970,6 +1033,7 @@ private fun AnalystApp() {
                                     AnalysisForegroundService.start(context, initial)
                                 }.onSuccess { snapshot ->
                                     analysisSnapshot = snapshot
+                                    if (practiceSource) guide?.record("analyst.analyze","analysis-started")
                                     analysisStage = snapshot.stage
                                     analysisProgress = snapshot.progress
                                     analysisError = snapshot.error
@@ -997,7 +1061,7 @@ private fun AnalystApp() {
                     )
                     Screen.RESULTS -> ResultsScreen(
                         tab = resultTab,
-                        onTab = { persistEdits(); resultTab = it },
+                        onTab = { persistEdits(); resultTab = it; if (practiceSource && it=="Scenes") guide?.record("analyst.shorts-scenes","scenes-opened") },
                         hasVideo = selectedVideo != null,
                         selectedName = selectedName,
                         videoUri = selectedVideo,
@@ -1298,8 +1362,8 @@ private fun AnalystApp() {
 
         }
     }
+    } // walkthrough context
 }
-
 @Composable
 private fun AnalystLoginScreen(message: String?, busy: Boolean, onSignIn: (String, String) -> Unit) {
     var email by remember { mutableStateOf("") }
@@ -1403,7 +1467,10 @@ private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String,
                 }
             }
         } }
-        item { GuidanceTopics(listOf(
+        item {
+            val guide=LocalWalkthrough.current
+            if (guide!=null) OutlinedButton(onClick={guide.session.replay()},enabled=!analysisRunning,modifier=Modifier.fillMaxWidth()){Text("Replay interactive walkthrough")}
+            GuidanceTopics(listOf(
             Triple("Choose a video", "Select a local video from Home. Analyst works with a temporary copy or selected URI; the original stays untouched.", "HOME"),
             Triple("Offline models", "Download a speech model in Model Library, then select it for offline transcription.", "MODELS"),
             Triple("Landscape conversion", "Select a portrait video and use Stretch to Landscape in Analysis. It saves a new 16:9 MP4 without cropping; proportions change.", "ANALYSIS"),
@@ -1418,6 +1485,7 @@ private fun HomeScreen(
     selectedName: String?,
     selectedModelName: String?,
     onChooseVideo: () -> Unit,
+    onChoosePracticeVideo: () -> Unit,
     onOpenAnalysis: () -> Unit,
     onOpenResults: () -> Unit,
     onOpenModels: () -> Unit
@@ -1472,6 +1540,14 @@ private fun HomeScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = Blue)
                     ) {
                         Text("＋   ANALYSE A VIDEO", color = Color.White, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+                    }
+                    if (LocalWalkthrough.current?.session?.current == "analyst.dashboard") {
+                        Button(onClick=onOpenAnalysis,modifier=Modifier.fillMaxWidth().walkthroughSpotlight("analyst.dashboard","Analysis workspace","Open your analysis workspace.",BlueBright.toArgb())) {Text("Open analysis workspace")}
+                    }
+                    if (selectedName == null) {
+                        OutlinedButton(onClick = onChoosePracticeVideo, modifier = Modifier.fillMaxWidth()) {
+                            Text("Practise with sample video")
+                        }
                     }
                 }
             }
@@ -1546,6 +1622,9 @@ private fun AnalysisScreen(
     onOpenLandscape: () -> Unit,
     onRetryInspection: () -> Unit,
     onChooseVideo: () -> Unit,
+    onChoosePracticeVideo: () -> Unit,
+    practiceSource: Boolean,
+    practiceResultsReady: Boolean,
     onOpenResults: () -> Unit,
     selectedModelName: String?,
     isModelInstalled: Boolean,
@@ -1565,6 +1644,7 @@ private fun AnalysisScreen(
 ) {
     // The display only samples the clock. All actual timing state belongs to
     // the foreground analysis job, never to a LazyColumn item or Activity.
+    val guide = LocalWalkthrough.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var displayClockMs by remember(timing?.startedAtMs) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(lifecycle, isRunning, timing?.startedAtMs) {
@@ -1594,6 +1674,49 @@ private fun AnalysisScreen(
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(17.dp)
     ) {
+        if (guide?.session?.current != null) item {
+            val current=guide.session.current
+            Column(Modifier.fillMaxWidth().padding(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                if (current=="analyst.dashboard" && guide.session.complete) {
+                    Text("Analysis workspace is open",modifier=Modifier.walkthroughSpotlight("analyst.dashboard","Workspace","The workspace is open.",BlueBright.toArgb()))
+                }
+                if (current=="analyst.sample") {
+                    if (practiceSource && inspection!=null) Text("Sample loaded: ${inspection.width} × ${inspection.height}",modifier=Modifier.walkthroughSpotlight("analyst.sample","Sample video","The built-in sample passed inspection.",BlueBright.toArgb()))
+                    else if (!practiceSource || inspectionError != null) {
+                        OutlinedButton(onClick=onChoosePracticeVideo,enabled=!isRunning && !isExportingVideo,modifier=Modifier.fillMaxWidth().walkthroughSpotlight("analyst.sample","Built-in sample","Load and inspect the packaged sample video.",BlueBright.toArgb(), !hasVideo || practiceSource)) {Text(if (hasVideo) "Load or restore practice sample" else "Load sample video")}
+                        if (hasVideo && !practiceSource) Text("Save or export your existing results before switching to the sample.",color=Muted)
+                    } else Text("Inspecting practice sample…",color=Muted)
+                }
+                if (current=="analyst.prepare" && practiceSource && inspection!=null) {
+                    Text("${inspection.width} × ${inspection.height} · ${inspection.durationMs/1000}s")
+                    Button(onClick={guide.session.record("analyst.prepare","validation-reviewed")},modifier=Modifier.fillMaxWidth().walkthroughSpotlight("analyst.prepare","Validate video","Review resolution and duration, then confirm.",BlueBright.toArgb())) {Text("Confirm video details")}
+                }
+                if (current=="analyst.analyze" && practiceSource && inspection!=null) {
+                    Button(onClick=onStartAnalysis,enabled=!isRunning,modifier=Modifier.fillMaxWidth().walkthroughSpotlight("analyst.analyze","Run analysis","Run the real local scene scan. The sample uses a manual caption template without pretending speech was transcribed.",BlueBright.toArgb())) {Text("Start sample analysis")}
+                }
+                if (current=="analyst.progress" && practiceSource && inspection!=null) {
+                    Column(Modifier.fillMaxWidth().walkthroughSpotlight("analyst.progress","Analysis progress","Wait for successful processing. If it fails, retry the scan.",BlueBright.toArgb())) {
+                        Text(stage); LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())
+                        if (error!=null) Text(error,color=Color(0xFFFFB4AB))
+                        if (isRunning) OutlinedButton(onClick=onCancelAnalysis,enabled=!isCancelling){Text("Cancel analysis")}
+                        else if (!practiceResultsReady) Button(onClick=onStartAnalysis,enabled=inspection!=null){Text("Retry sample analysis")}
+                    }
+                }
+                if (current=="analyst.review" && practiceResultsReady) {
+                    Button(onClick=onOpenResults,modifier=Modifier.fillMaxWidth().walkthroughSpotlight("analyst.review","Review results","Open the generated scene analysis and review draft.",BlueBright.toArgb())) {Text("Review results")}
+                }
+                if (current in listOf("analyst.review","analyst.shorts-scenes","analyst.subtitles-export") &&
+                    practiceSource && inspection!=null && !practiceResultsReady) {
+                    Text("Restore the local analysis to resume your saved step.",color=Muted)
+                    Button(onClick=onStartAnalysis,enabled=!isRunning){Text("Restore sample analysis")}
+                    if (isRunning) LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())
+                }
+                if (current !in listOf("analyst.dashboard","analyst.sample") && (!practiceSource || inspectionError!=null)) {
+                    Text("Reload the built-in sample to resume this practice. Your saved walkthrough steps are retained.",color=Muted)
+                    Button(onClick=onChoosePracticeVideo,enabled=!isRunning && !isExportingVideo){Text("Reload practice sample")}
+                }
+            }
+        }
         item {
             ScreenHeading("ANALYSIS WORKSPACE", "Every frame. Every detail.", "Your video is processed privately on this device.")
         }
@@ -1740,7 +1863,7 @@ private fun AnalysisScreen(
                 Text(when { isCancelling -> "CANCELLING…"; isRunning -> "CANCEL ANALYSIS"; hasTranscript -> "VIEW SUBTITLE RESULTS"; hasVideo && isModelInstalled -> "START OFFLINE ANALYSIS"; hasVideo -> "DOWNLOAD A MODEL FIRST"; else -> "SELECT A VIDEO" }, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
             }
             Text(
-                when { isCancelling -> "Waiting for safe cleanup before another analysis."; isRunning -> "Cancel safely; temporary files will be cleaned."; stage.startsWith("Analysis cancelled") || stage.startsWith("Previous analysis was interrupted") -> "Your selected video is ready for another analysis."; hasTranscript -> "Speech recognition is complete. Export subtitles from Results."; hasVideo && isModelInstalled -> "The selected model will process this video on this device."; else -> "No simulated AI results are shown." },
+                when { isCancelling -> "Waiting for safe cleanup before another analysis."; isRunning -> "Cancel safely; temporary files will be cleaned."; stage.startsWith("Analysis cancelled") || stage.startsWith("Previous analysis was interrupted") -> "Your selected video is ready for another analysis."; hasTranscript && practiceSource -> "Practice scene scan complete. The editable manual caption is not speech recognition."; hasTranscript -> "Speech recognition is complete. Export subtitles from Results."; hasVideo && isModelInstalled -> "The selected model will process this video on this device."; else -> "No simulated AI results are shown." },
                 color = Muted, fontSize = 11.sp, lineHeight = 16.sp
             )
         }
@@ -1805,7 +1928,16 @@ private fun ResultsScreen(
         if (durationMs == null || sceneAnalysis == null) emptyList()
         else TrailerScenePlan.suggest(durationMs, sceneAnalysis.changes.map { it.timestampMs })
     }
+    val guide = LocalWalkthrough.current
     val tabs = listOf("Overview", "Subtitles", "Scenes", "Visual", "Shorts", "Edit")
+    val walkthroughResultList=androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(guide?.session?.current,guide?.revision,tab,captionDrafts.size) {
+        when(guide?.session?.current) {
+            "analyst.review" -> walkthroughResultList.scrollToItem(4)
+            "analyst.shorts-scenes" -> walkthroughResultList.scrollToItem(if (tab=="Shorts") 4 else 3)
+            "analyst.subtitles-export" -> if (tab=="Edit" && captionDrafts.isNotEmpty()) walkthroughResultList.scrollToItem(4)
+        }
+    }
     val customStart = shortsStartText.toLongOrNull()
     val customEnd = shortsEndText.toLongOrNull()
     val customRangeValid = customStart != null && customEnd != null && customStart >= 0L && customEnd > customStart &&
@@ -1813,6 +1945,7 @@ private fun ResultsScreen(
     Column(Modifier.fillMaxSize()) {
     LazyColumn(
         Modifier.weight(1f).fillMaxWidth(),
+        state=walkthroughResultList,
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -1851,7 +1984,9 @@ private fun ResultsScreen(
                 tabs.forEach { item ->
                     val active = item == tab
                     Box(
-                        Modifier.weight(1f).background(if (active) Color(0xFF153A62) else Panel, RoundedCornerShape(10.dp))
+                        Modifier.weight(1f).walkthroughSpotlight("analyst.shorts-scenes","Review scenes","Open the Scenes tab to review the sampled video transitions.",BlueBright.toArgb(),item=="Scenes" && guide?.session?.has("scenes-opened")==false)
+                            .walkthroughSpotlight("analyst.shorts-scenes","Short clip","Open Shorts and export the practice clip.",BlueBright.toArgb(),item=="Shorts" && guide?.session?.has("scenes-opened")==true && tab!="Shorts")
+                            .background(if (active) Color(0xFF153A62) else Panel, RoundedCornerShape(10.dp))
                             .clickable { onTab(item) }.padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1866,12 +2001,12 @@ private fun ResultsScreen(
                 "Overview" -> if (storySuggestions == null) {
                     ResultCard("STORY AI", "Run analysis to generate editable synopsis, description, genre and keyword drafts from the actual transcript and visual labels.")
                 } else Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                    Button(onClick = onGenerateAi, enabled = !aiGenerating && transcription != null, modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = onGenerateAi, enabled = !aiGenerating && transcription != null && transcription.modelId!=PRACTICE_MODEL, modifier = Modifier.fillMaxWidth()) {
                         Text(if (aiGenerating) "GENERATING AI METADATA…" else "GENERATE AI SYNOPSIS & ADVISORY")
                     }
                     if (aiGenerating) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
                     if (aiError != null) Text(aiError, color = if (aiError.startsWith("AI draft generated")) BlueBright else Color(0xFFFFB4AB), fontSize = 11.sp, lineHeight = 16.sp)
-                    OutlinedTextField(value = storySuggestions.synopsis, onValueChange = { onStoryDraftChange(storySuggestions.copy(synopsis = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Synopsis") }, minLines = 3)
+                    OutlinedTextField(value = storySuggestions.synopsis, onValueChange = { onStoryDraftChange(storySuggestions.copy(synopsis = it)) }, modifier = Modifier.fillMaxWidth().walkthroughSpotlight("analyst.review","Review results","The editable synopsis and analysis review are open.",BlueBright.toArgb(),guide?.session?.complete==true), label = { Text("Synopsis") }, minLines = 3)
                     OutlinedTextField(value = storySuggestions.shortDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(shortDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Content advisory / Viewer guidance") }, supportingText = { Text("Up to five single words, separated by commas. Review before publishing.") }, minLines = 1)
                     OutlinedTextField(value = storySuggestions.extendedDescription, onValueChange = { onStoryDraftChange(storySuggestions.copy(extendedDescription = it)) }, modifier = Modifier.fillMaxWidth(), label = { Text("Extended description") }, minLines = 4)
                     OutlinedTextField(value = genreText, onValueChange = onGenreTextChange, modifier = Modifier.fillMaxWidth(), label = { Text("Genres (comma separated)") }, minLines = 1)
@@ -1894,7 +2029,7 @@ private fun ResultsScreen(
                     ResultCard("SUBTITLE TRACK", "Run offline speech analysis to generate timestamped subtitles.")
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ResultCard("SUBTITLE TRACK", "${transcription.segments.size} caption segments • ${transcription.modelId} • ${transcription.detectedLanguage ?: "Language auto-detected"}")
+                        ResultCard("SUBTITLE TRACK", if(transcription.modelId==PRACTICE_MODEL) "Manual practice caption template — edit it before export. No speech recognition was used." else "${transcription.segments.size} caption segments • ${transcription.modelId} • ${transcription.detectedLanguage ?: "Language auto-detected"}")
                         editedSegments.take(80).forEach { segment ->
                             Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(12.dp)) {
                                 Text("${formatSubtitleTime(segment.startMs)} – ${formatSubtitleTime(segment.endMs)}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -1989,7 +2124,12 @@ private fun ResultsScreen(
                     ResultCard("SHORTS SUGGESTIONS", "Speech and dialogue-based candidates will appear here after transcription. Review every suggested moment before export.")
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ResultCard("SHORTS AI CANDIDATES", "${shortsCandidates.size} candidate moments ranked using speech continuity, dialogue cues and caption density. This is a review shortlist, not a guarantee of virality.")
+                        if (guide?.session?.current=="analyst.shorts-scenes" && guide.session.has("scenes-opened") && durationMs != null) {
+                            Button(onClick={onExportClip(0L,minOf(5000L,durationMs),"OAFLIX-practice-short",false)},
+                                enabled=videoUri!=null && durationMs>0 && !isExportingClip && !clipExportBlocked,
+                                modifier=Modifier.fillMaxWidth().walkthroughSpotlight("analyst.shorts-scenes","Export clip","Save the five-second practice interval as a real MP4. Wait for the save to finish.",BlueBright.toArgb())){Text("EXPORT PRACTICE MP4")}
+                        }
+                        ResultCard("SHORTS AI CANDIDATES", if (transcription?.modelId==PRACTICE_MODEL) "The sample has a manual practice clip range. No AI shortlist was generated." else "${shortsCandidates.size} candidate moments ranked using speech continuity, dialogue cues and caption density. This is a review shortlist, not a guarantee of virality.")
                         Text("CUSTOM CLIP RANGE", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(value = shortsStartText, onValueChange = { onShortsChange(it.filter(Char::isDigit), shortsEndText, cropVertical) }, modifier = Modifier.weight(1f), label = { Text("Start (ms)") }, singleLine = true)
@@ -2022,6 +2162,23 @@ private fun ResultsScreen(
                     ResultCard("SUBTITLE EDITOR", "Run speech analysis first. You will be able to correct every caption and its timing before exporting.")
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (guide?.session?.current=="analyst.subtitles-export" && captionDrafts.isNotEmpty()) {
+                            val cue=captionDrafts.first()
+                            val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                            if (!guide.session.has("subtitle-edited")) {
+                                var entry by remember { mutableStateOf("") }
+                                Column(Modifier.fillMaxWidth().walkthroughSpotlight("analyst.subtitles-export","Edit subtitle","Enter your own caption, then save the edit.",BlueBright.toArgb()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                                    OutlinedTextField(value=entry,onValueChange={entry=it},modifier=Modifier.fillMaxWidth(),label={Text("New practice subtitle")},singleLine=true)
+                                    Button(onClick={
+                                        val edited=cue.copy(start="0",end=minOf(2000L,durationMs ?: 2000L).toString(),text=entry.trim())
+                                        if (edited.validSegment()!=null && edited.text!=cue.text && edited.text!="Replace this practice caption") {
+                                            onEditSegment(0,edited);onSave();keyboard?.hide()
+                                            guide.session.record("analyst.subtitles-export","subtitle-edited")
+                                        }
+                                    },enabled=entry.isNotBlank() && entry.trim()!=cue.text && entry.trim()!="Replace this practice caption",modifier=Modifier.fillMaxWidth()){Text("SAVE CAPTION EDIT")}
+                                }
+                            } else Button(onClick=onExportSrt,modifier=Modifier.fillMaxWidth().walkthroughSpotlight("analyst.subtitles-export","Export subtitles","Save the actual edited SRT file. Continue unlocks only after writing the file.",BlueBright.toArgb())){Text("EXPORT PRACTICE SRT")}
+                        }
                         ResultCard("EDIT SUBTITLES", "Changes here are applied to both SRT and WebVTT exports. Your original video remains unchanged. To add these captions to OAFLIX, export WebVTT, then upload the .vtt file in Studio when submitting the matching movie or episode.")
                     }
                 }
@@ -2357,19 +2514,36 @@ private fun postModelDownloadNotification(
 }
 
 
-// Optional, feature-local guidance. No startup gate or global sequence.
+// Optional feature practice now uses a decor-level spotlight around the actual control.
 @Composable
 private fun GuidedFeature(id: String, title: String, detail: String, instruction: String, token: String?, control: @Composable (Modifier) -> Unit) {
     val context = LocalContext.current
+    val root = androidx.compose.ui.platform.LocalView.current.rootView as? android.view.ViewGroup
     val prefs = remember(context) { context.getSharedPreferences("oaflix_feature_hints_v1", android.content.Context.MODE_PRIVATE) }
     var expanded by remember(id) { mutableStateOf(!prefs.getBoolean(id, false)) }
     var practising by remember(id) { mutableStateOf(false) }
     var done by remember(id) { mutableStateOf(false) }
     var baseline by remember(id) { mutableStateOf<String?>(null) }
+    var target by remember(id) { mutableStateOf<android.graphics.RectF?>(null) }
+    var spotlight by remember(id) { mutableStateOf<FeatureSpotlight?>(null) }
     LaunchedEffect(id) { if (!prefs.getBoolean(id, false)) prefs.edit().putBoolean(id, true).apply() }
-    LaunchedEffect(token, practising) {
-        if (practising && token != null && token != baseline) { practising = false; done = true }
+    DisposableEffect(practising, root, title, instruction) {
+        if (practising && root != null) {
+            val overlay = FeatureSpotlight(root, { target }, title, instruction, BlueBright.toArgb()) {
+                practising = false
+            }
+            overlay.install()
+            spotlight = overlay
+            onDispose { overlay.remove(); spotlight = null }
+        } else onDispose {}
     }
+    LaunchedEffect(token, practising) {
+        if (practising && token != null && token != baseline) {
+            done = true
+            spotlight?.finishAction()
+        }
+    }
+    LaunchedEffect(spotlight, done) { if (done) spotlight?.finishAction() }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -2378,15 +2552,14 @@ private fun GuidedFeature(id: String, title: String, detail: String, instruction
         if (expanded) {
             Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(detail, color = White, fontSize = 12.sp)
-                if (practising) Text(instruction, color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                if (done) Text("Action completed. You can keep exploring.", color = BlueBright, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!practising) TextButton(onClick = { baseline = token; done = false; practising = true }) { Text("Try it", color = BlueBright) }
-                    if (practising) TextButton(onClick = { practising = false }) { Text("Stop", color = BlueBright) }
-                }
+                if (done) Text("Action completed.", color = BlueBright, fontSize = 12.sp)
+                TextButton(onClick = { baseline = token; done = false; practising = true }, enabled = root != null && target != null) { Text("Try it", color = BlueBright) }
             }
         }
-        control(if (practising) Modifier.border(2.dp, BlueBright, RoundedCornerShape(12.dp)) else Modifier)
+        control(Modifier.onGloballyPositioned { coordinates ->
+            val rect = coordinates.boundsInWindow()
+            target = android.graphics.RectF(rect.left, rect.top, rect.right, rect.bottom)
+        })
     }
 }
 

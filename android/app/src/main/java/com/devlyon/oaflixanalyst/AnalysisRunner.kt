@@ -38,6 +38,24 @@ class AnalysisRunner(context: Context, private val cancellation: AnalysisCancell
     ): VideoAnalysisResult = withContext(Dispatchers.IO) {
         cancellation.check()
         coroutineContext.ensureActive()
+        // The included sample can be analysed without a large speech model download.
+        // This is a genuine frame scan, with a clearly marked manual-caption template.
+        // Restrict this path to the bundled app-private practice copy.
+        if (modelId == PRACTICE_MODEL) {
+            val expected = File(appContext.filesDir, "practice/OAFLIX-Practice.mp4").canonicalFile
+            require(source.scheme == "file" && source.path?.let { File(it).canonicalFile } == expected && expected.isFile) { "Select the built-in practice sample." }
+            require(durationMs > 0L)
+            onStage(AnalysisPhase.SCENES, "Scanning actual practice video frames")
+            val scenes = sceneAnalyzer.analyse(source, durationMs) { onProgress(it * 0.85f) }
+            coroutineContext.ensureActive(); cancellation.check()
+            onStage(AnalysisPhase.STORY, "Preparing manual practice caption and clip range")
+            val template = TranscriptionResult(null, listOf(SubtitleSegment(0,minOf(2000L,durationMs),"Replace this practice caption")), "manual-practice-template", PRACTICE_MODEL)
+            val story = StorySuggestions("OAFLIX practice video: review the detected scene transitions and write your own synopsis.",
+                "Manual training draft", "No speech recognition was run. Edit the caption and review the actual video before exporting.", emptyList(), emptyList())
+            val candidates = listOf(ShortsCandidate(0,minOf(5000L,durationMs),0,0f,0,"Manual sample clip range"))
+            onProgress(1f)
+            return@withContext VideoAnalysisResult(template,scenes,candidates,emptyList(),story)
+        }
         onStage(AnalysisPhase.PREPARATION, "Verifying offline speech model")
         val model = models.verifiedModelFile(modelId)
             ?: throw IllegalStateException("Download a Whisper model before starting analysis.")
