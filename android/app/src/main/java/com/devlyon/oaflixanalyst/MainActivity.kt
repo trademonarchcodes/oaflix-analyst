@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
         window.navigationBarColor = android.graphics.Color.rgb(7, 11, 20)
         // Never delete a workspace still being used by a live foreground service.
         runCatching { AnalysisForegroundService.recoverInterruptedWork(this) }
-        setContent { AnalystApp() }
+        setContent { AnalystApp(this@MainActivity) }
     }
 }
 
@@ -221,7 +221,7 @@ private fun editorProjectKey(email: String, snapshot: AnalysisJobSnapshot): Stri
 }
 
 @Composable
-private fun AnalystApp() {
+private fun AnalystApp(activity: android.app.Activity) {
     var screen by remember { mutableStateOf(Screen.HOME) }
     var selectedVideo by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf("No video selected") }
@@ -234,13 +234,35 @@ private fun AnalystApp() {
     val selectionPrefs = remember(context) { context.getSharedPreferences("oaflix_analyst_selected_video", android.content.Context.MODE_PRIVATE) }
     val authPrefs = remember(context) { context.getSharedPreferences("oaflix_analyst_session", android.content.Context.MODE_PRIVATE) }
     var authSession by remember { mutableStateOf<AnalystAuthSession?>(null) }
+    var restoredFirstRunSession by remember { mutableStateOf(authPrefs.getString("access", "").orEmpty().isNotBlank()) }
     var guideRevision by remember { mutableIntStateOf(0) }
     val guide = remember(authSession?.email,authSession?.role) {
         authSession?.let { session ->
             WalkthroughSession(context,session.email.lowercase(),"analyst."+session.role,analystWalkthroughSteps,false){guideRevision++}
         }
     }
-    val guideUi = guide?.let {WalkthroughUi(it,guideRevision,true)}
+    var firstRunRevision by remember { mutableIntStateOf(0) }
+    val firstRun = remember(authSession?.email, authSession?.role) {
+        authSession?.let { session ->
+            FirstRunOnboarding(
+                activity, session.email.lowercase(), "analyst." + session.role,
+                FirstRunOnboarding.isExistingRestoredInstall(activity, restoredFirstRunSession)
+            ) { firstRunRevision++ }
+        }
+    }
+    val firstRunBlocksApp = firstRunRevision.let { firstRun?.blocksApp == true }
+    val firstRunStage = firstRunRevision.let { firstRun?.stage }
+    val rawGuideStep = guideRevision.let { guide?.current }
+    DisposableEffect(firstRun) { onDispose { firstRun?.dismiss() } }
+    LaunchedEffect(firstRun, firstRunRevision, rawGuideStep) {
+        firstRun?.synchronize(rawGuideStep != null, false)
+    }
+    var previousFirstRunStage by remember(firstRun) { mutableStateOf(firstRunStage) }
+    LaunchedEffect(firstRunStage) {
+        if (previousFirstRunStage == 5 && firstRunStage == 6) screen = Screen.HOME
+        previousFirstRunStage = firstRunStage
+    }
+    val guideUi = guide?.takeUnless { firstRunBlocksApp }?.let {WalkthroughUi(it,guideRevision,true)}
     var authChecking by remember { mutableStateOf(true) }
     var authMessage by remember { mutableStateOf<String?>(null) }
     var authBusy by remember { mutableStateOf(false) }
@@ -307,7 +329,7 @@ private fun AnalystApp() {
     var analysisStage by remember { mutableStateOf("Ready") }
     var analysisError by remember { mutableStateOf<String?>(null) }
     val practiceSource = selectedVideo?.scheme=="file" && selectedVideo?.path == java.io.File(context.filesDir,"practice/OAFLIX-Practice.mp4").path
-    val step = guide?.current
+    val step = if (firstRunBlocksApp) null else rawGuideStep
     val practiceResultsReady = practiceSource && inspection != null &&
         analysisSnapshot?.sourceUri == selectedVideo.toString() && analysisSnapshot?.modelId == PRACTICE_MODEL &&
         analysisSnapshot?.status == "completed" && transcription != null
@@ -322,6 +344,7 @@ private fun AnalystApp() {
         if (page != null) screen = Screen.valueOf(page.name)
     }
     LaunchedEffect(step,practiceSource,inspection,practiceResultsReady) {
+        if (step == null) return@LaunchedEffect
         if (practiceSource && inspection != null) guide?.record("analyst.sample","sample-ready")
         if (practiceResultsReady) guide?.record("analyst.progress","analysis-completed")
     }
@@ -924,6 +947,7 @@ private fun AnalystApp() {
                     scope.launch {
                         val result = withContext(Dispatchers.IO) { runCatching { AnalystAuth.signIn(email.trim(), password) } }
                         result.onSuccess { session ->
+                            restoredFirstRunSession = false
                             authSession = session
                             authPrefs.edit().putString("access", session.accessToken).putString("refresh", session.refreshToken).putString("email", session.email).apply()
                         }.onFailure { authMessage = it.message ?: "Unable to sign in. Please try again." }
@@ -931,6 +955,8 @@ private fun AnalystApp() {
                     }
                 }
             })
+        } else if (firstRunBlocksApp) {
+            Box(Modifier.fillMaxSize().background(Color.Black))
         } else {
         Scaffold(
             containerColor = Night,
