@@ -215,7 +215,7 @@ internal class FirstRunOnboarding(
             gravity = Gravity.CENTER
             setPadding(dp(20), dp(22), dp(20), dp(22))
         }
-        scroll.addView(outer, ScrollView.LayoutParams(-1, -1))
+        scroll.addView(outer, FrameLayout.LayoutParams(-1, -1))
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
