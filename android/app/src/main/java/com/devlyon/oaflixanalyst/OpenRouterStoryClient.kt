@@ -100,6 +100,30 @@ object OpenRouterStoryClient {
         }
     }
 
+    /** Generates Shorts publishing metadata from the analysed clip evidence. */
+    suspend fun generateShortsMetadata(accessToken: String, transcript: TranscriptionResult, visualLabels: List<VisualLabel>, sourceName: String = ""): ShortsAiDraft = withContext(Dispatchers.IO) {
+        require(accessToken.isNotBlank()) { "Sign in to OAFLIX Analyst before generating Shorts metadata." }
+        val transcriptText = transcript.segments.joinToString("\\n") { "[${it.startMs}ms] ${it.text.trim()}" }.take(30000)
+        val labels = JSONArray()
+        visualLabels.take(24).forEach { label -> labels.put(JSONObject().put("label", label.text.take(80)).put("confidence", label.confidence.toDouble()).put("timestamp_ms", label.timestampMs)) }
+        require(transcriptText.isNotBlank() || labels.length() > 0) { "There is not enough analysed evidence to generate Shorts metadata." }
+        val payload = JSONObject().put("task", "shorts_metadata").put("transcript", transcriptText).put("visual_labels", labels).put("media_context", JSONObject().put("source_name", sourceName.take(120)))
+        val connection = (URL(FUNCTION_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; connectTimeout = 20000; readTimeout = 60000; doOutput = true
+            setRequestProperty("apikey", SUPABASE_PUBLISHABLE_KEY); setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "application/json"); setRequestProperty("Accept", "application/json")
+        }
+        try {
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val raw = (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val response = runCatching { JSONObject(raw) }.getOrNull() ?: throw IOException("The Shorts AI service returned an unreadable response.")
+            if (status !in 200..299) throw IOException(response.optString("error").ifBlank { "Shorts metadata generation failed (HTTP $status)." })
+            val title = response.optString("title").trim(); val description = response.optString("description").trim()
+            if (title.isBlank() || description.isBlank()) throw IOException("The Shorts AI returned incomplete metadata. Please retry.")
+            ShortsAiDraft(title, description, response.optJSONArray("hashtags").toStringList(), response.optJSONArray("keywords").toStringList(), response.optString("confidence", "low"), response.optJSONArray("review_notes").toStringList())
+        } finally { connection.disconnect() }
+    }
     /** Only early evidence is sent for trailer narration; creator must still check for spoilers. */
     suspend fun generateTrailerNarration(
         accessToken: String, transcript: TranscriptionResult, visualLabels: List<VisualLabel>,
