@@ -18,6 +18,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -35,10 +37,15 @@ fun ShortsWorkspaceScreen(
     analysisRunning: Boolean,
     onChooseVideo: () -> Unit,
     onOpenAnalysis: () -> Unit,
-    onOpenResults: () -> Unit
+    onOpenResults: () -> Unit,
+    onGenerateMetadata: suspend () -> ShortsAiDraft
 ) {
     var socialUrl by remember { mutableStateOf("") }
     var linkMessage by remember { mutableStateOf<String?>(null) }
+    var generatingMetadata by remember { mutableStateOf(false) }
+    var metadata by remember { mutableStateOf<ShortsAiDraft?>(null) }
+    var metadataError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val host = remember(socialUrl) {
         runCatching {
             val value = socialUrl.trim().let { if (it.startsWith("http")) it else "https://$it" }
@@ -67,6 +74,35 @@ fun ShortsWorkspaceScreen(
                 Text(if (selectedVideoName == null) "CHOOSE SHORT VIDEO" else "CHOOSE ANOTHER VIDEO")
             }
             if (selectedVideoName != null) {
+                OutlinedButton(
+                    onClick = {
+                        if (!generatingMetadata) {
+                            generatingMetadata = true
+                            metadataError = null
+                            scope.launch {
+                                try { metadata = onGenerateMetadata() }
+                                catch (failure: Exception) { metadataError = failure.message ?: "Could not generate Shorts metadata." }
+                                finally { generatingMetadata = false }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !analysisRunning && !generatingMetadata
+                ) { Text(if (generatingMetadata) "GENERATING TITLE & DESCRIPTION…" else "GENERATE SHORTS TITLE & DESCRIPTION") }
+                metadataError?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp) }
+                metadata?.let { draft ->
+                    Column(Modifier.fillMaxWidth().background(ShortsPanel, RoundedCornerShape(14.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("AI-GENERATED SHORTS METADATA", color = ShortsBlue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("TITLE", color = ShortsMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(draft.title, color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("DESCRIPTION", color = ShortsMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(draft.description, color = Color.White, fontSize = 13.sp, lineHeight = 19.sp)
+                        Text((draft.hashtags + draft.keywords.map { if (it.startsWith("#")) it else "#"+it.replace(" ", "") }).distinct().joinToString(" "), color = ShortsBlue, fontSize = 12.sp)
+                        Text("Confidence: ${draft.confidence}. Review before publishing.", color = ShortsMuted, fontSize = 11.sp)
+                        draft.reviewNotes.forEach { Text("• $it", color = ShortsMuted, fontSize = 11.sp) }
+                    }
+                }
+
                 OutlinedButton(onClick = onOpenAnalysis, modifier = Modifier.fillMaxWidth(), enabled = !analysisRunning) {
                     Text(if (analysisRunning) "ANALYSIS RUNNING…" else "ANALYSE THIS VIDEO")
                 }
