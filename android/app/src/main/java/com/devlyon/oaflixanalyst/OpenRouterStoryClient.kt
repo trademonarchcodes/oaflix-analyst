@@ -19,6 +19,15 @@ data class AiStoryDraft(
     val reviewNotes: List<String>
 )
 
+data class ShortsAiDraft(
+    val title: String,
+    val description: String,
+    val hashtags: List<String>,
+    val keywords: List<String>,
+    val confidence: String,
+    val reviewNotes: List<String>
+)
+
 object OpenRouterStoryClient {
     private const val FUNCTION_URL =
         "https://ucmjkynbsuwvaqtfzrcq.supabase.co/functions/v1/oaflix-analyst-story-ai"
@@ -28,7 +37,9 @@ object OpenRouterStoryClient {
     suspend fun generate(
         accessToken: String,
         transcript: TranscriptionResult,
-        visualLabels: List<VisualLabel>
+        visualLabels: List<VisualLabel>,
+        sceneChanges: List<SceneChange> = emptyList(),
+        sourceName: String = ""
     ): AiStoryDraft = withContext(Dispatchers.IO) {
         require(accessToken.isNotBlank()) { "Sign in to OAFLIX Analyst before generating AI metadata." }
         val transcriptText = transcript.segments.joinToString("\n") { segment ->
@@ -41,9 +52,20 @@ object OpenRouterStoryClient {
                 .put("confidence", label.confidence.toDouble())
                 .put("timestamp_ms", label.timestampMs))
         }
+        val scenes = JSONArray()
+        sceneChanges.take(24).forEach { scene ->
+            scenes.put(JSONObject()
+                .put("timestamp_ms", scene.timestampMs)
+                .put("visual_difference", scene.visualDifference.toDouble())
+                .put("meaning", "visual transition only; semantic content is unknown"))
+        }
         val body = JSONObject()
             .put("transcript", transcriptText)
             .put("visual_labels", labels)
+            .put("scene_notes", scenes)
+            .put("media_context", JSONObject()
+                .put("source_name", sourceName.take(120))
+                .put("context_rule", "filename is a label only, not proof of plot events"))
             .put("advisory_format", "single_words")
         val connection = (URL(FUNCTION_URL).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -87,6 +109,30 @@ object OpenRouterStoryClient {
         }
     }
 
+    /** Generates Shorts publishing metadata from the analysed clip evidence. */
+    suspend fun generateShortsMetadata(accessToken: String, transcript: TranscriptionResult, visualLabels: List<VisualLabel>, sourceName: String = ""): ShortsAiDraft = withContext(Dispatchers.IO) {
+        require(accessToken.isNotBlank()) { "Sign in to OAFLIX Analyst before generating Shorts metadata." }
+        val transcriptText = transcript.segments.joinToString("\n") { segment -> "[${segment.startMs}ms] ${segment.text.trim()}" }.take(30000)
+        val labels = JSONArray()
+        visualLabels.take(24).forEach { label -> labels.put(JSONObject().put("label", label.text.take(80)).put("confidence", label.confidence.toDouble()).put("timestamp_ms", label.timestampMs)) }
+        require(transcriptText.isNotBlank() || labels.length() > 0) { "There is not enough analysed evidence to generate Shorts metadata." }
+        val payload = JSONObject().put("task", "shorts_metadata").put("transcript", transcriptText).put("visual_labels", labels).put("media_context", JSONObject().put("source_name", sourceName.take(120)))
+        val connection = (URL(FUNCTION_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; connectTimeout = 20000; readTimeout = 60000; doOutput = true
+            setRequestProperty("apikey", SUPABASE_PUBLISHABLE_KEY); setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "application/json"); setRequestProperty("Accept", "application/json")
+        }
+        try {
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val raw = (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val response = runCatching { JSONObject(raw) }.getOrNull() ?: throw IOException("The Shorts AI service returned an unreadable response.")
+            if (status !in 200..299) throw IOException(response.optString("error").ifBlank { "Shorts metadata generation failed (HTTP $status)." })
+            val title = response.optString("title").trim(); val description = response.optString("description").trim()
+            if (title.isBlank() || description.isBlank()) throw IOException("The Shorts AI returned incomplete metadata. Please retry.")
+            ShortsAiDraft(title, description, response.optJSONArray("hashtags").toStringList(), response.optJSONArray("keywords").toStringList(), response.optString("confidence", "low"), response.optJSONArray("review_notes").toStringList())
+        } finally { connection.disconnect() }
+    }
     /** Only early evidence is sent for trailer narration; creator must still check for spoilers. */
     suspend fun generateTrailerNarration(
         accessToken: String, transcript: TranscriptionResult, visualLabels: List<VisualLabel>,

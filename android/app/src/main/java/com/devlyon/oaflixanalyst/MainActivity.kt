@@ -156,7 +156,7 @@ private object AnalystAuth {
     }
 }
 
-private enum class Screen { HOME, ANALYSIS, RESULTS, MODELS, SETTINGS }
+private enum class Screen { HOME, ANALYSIS, RESULTS, SHORTS, MODELS, SETTINGS }
 
 private data class ClipExportRequest(val startMs: Long, val endMs: Long, val fileName: String, val cropVertical: Boolean)
 
@@ -969,6 +969,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                     NavItem("⌂", "Home", screen == Screen.HOME) { screen = Screen.HOME }
                     NavItem("◉", "Analysis", screen == Screen.ANALYSIS) { screen = Screen.ANALYSIS }
                     NavItem("▤", "Results", screen == Screen.RESULTS) { screen = Screen.RESULTS }
+                    NavItem("▶", "Shorts", screen == Screen.SHORTS) { screen = Screen.SHORTS }
                     NavItem("⚙", "Settings", screen == Screen.SETTINGS) { screen = Screen.SETTINGS }
                 }
             }
@@ -983,6 +984,18 @@ private fun AnalystApp(activity: android.app.Activity) {
                         onOpenAnalysis = { screen = Screen.ANALYSIS; guide?.record("analyst.dashboard","workspace-opened") },
                         onOpenResults = { screen = Screen.RESULTS },
                         onOpenModels = { screen = Screen.MODELS }
+                    )
+                    Screen.SHORTS -> ShortsWorkspaceScreen(
+                        selectedVideoName = if (selectedVideo == null) null else selectedName,
+                        analysisRunning = analysisSnapshot?.isBusy == true,
+                        onChooseVideo = { chooseVideo() },
+                        onOpenAnalysis = { screen = Screen.ANALYSIS },
+                        onOpenResults = { screen = Screen.RESULTS; resultTab = "Overview" },
+                        onGenerateMetadata = {
+                            val session = authSession ?: throw IllegalStateException("Sign in to OAFLIX Analyst first.")
+                            val transcript = transcription ?: throw IllegalStateException("Analyse the selected Short first so Analyst can use its transcript.")
+                            OpenRouterStoryClient.generateShortsMetadata(session.accessToken, transcript, visualLabels, selectedName)
+                        }
                     )
                     Screen.ANALYSIS -> AnalysisScreen(
                         selectedName = selectedName,
@@ -1138,7 +1151,13 @@ private fun AnalystApp(activity: android.app.Activity) {
                                 val generatingFor = activeDraftKey
                                 scope.launch {
                                     try {
-                                        val draft = OpenRouterStoryClient.generate(session.accessToken, transcript, visualLabels)
+                                        val draft = OpenRouterStoryClient.generate(
+                                            session.accessToken,
+                                            transcript,
+                                            visualLabels,
+                                            sceneAnalysis?.changes.orEmpty(),
+                                            selectedName
+                                        )
                                         val base = storySuggestions ?: StorySuggestionEngine.suggest(transcript, visualLabels)
                                         val updated = base.copy(
                                             synopsis = draft.synopsis,
