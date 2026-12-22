@@ -990,7 +990,12 @@ private fun AnalystApp(activity: android.app.Activity) {
                         analysisRunning = analysisSnapshot?.isBusy == true,
                         onChooseVideo = { chooseVideo() },
                         onOpenAnalysis = { screen = Screen.ANALYSIS },
-                        onOpenResults = { screen = Screen.RESULTS; resultTab = "Overview" }
+                        onOpenResults = { screen = Screen.RESULTS; resultTab = "Overview" },
+                        onGenerateMetadata = {
+                            val session = authSession ?: throw IllegalStateException("Sign in to OAFLIX Analyst first.")
+                            val transcript = transcription ?: throw IllegalStateException("Analyse the selected Short first so Analyst can use its transcript.")
+                            OpenRouterStoryClient.generateShortsMetadata(session.accessToken, transcript, visualLabels, selectedName)
+                        }
                     )
                     Screen.ANALYSIS -> AnalysisScreen(
                         selectedName = selectedName,
