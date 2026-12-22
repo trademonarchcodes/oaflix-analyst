@@ -1138,7 +1138,13 @@ private fun AnalystApp(activity: android.app.Activity) {
                                 val generatingFor = activeDraftKey
                                 scope.launch {
                                     try {
-                                        val draft = OpenRouterStoryClient.generate(session.accessToken, transcript, visualLabels)
+                                        val draft = OpenRouterStoryClient.generate(
+                                            session.accessToken,
+                                            transcript,
+                                            visualLabels,
+                                            sceneAnalysis?.changes.orEmpty(),
+                                            selectedName
+                                        )
                                         val base = storySuggestions ?: StorySuggestionEngine.suggest(transcript, visualLabels)
                                         val updated = base.copy(
                                             synopsis = draft.synopsis,
