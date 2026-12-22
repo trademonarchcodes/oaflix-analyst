@@ -19,6 +19,15 @@ data class AiStoryDraft(
     val reviewNotes: List<String>
 )
 
+data class ShortsAiDraft(
+    val title: String,
+    val description: String,
+    val hashtags: List<String>,
+    val keywords: List<String>,
+    val confidence: String,
+    val reviewNotes: List<String>
+)
+
 object OpenRouterStoryClient {
     private const val FUNCTION_URL =
         "https://ucmjkynbsuwvaqtfzrcq.supabase.co/functions/v1/oaflix-analyst-story-ai"
@@ -103,7 +112,7 @@ object OpenRouterStoryClient {
     /** Generates Shorts publishing metadata from the analysed clip evidence. */
     suspend fun generateShortsMetadata(accessToken: String, transcript: TranscriptionResult, visualLabels: List<VisualLabel>, sourceName: String = ""): ShortsAiDraft = withContext(Dispatchers.IO) {
         require(accessToken.isNotBlank()) { "Sign in to OAFLIX Analyst before generating Shorts metadata." }
-        val transcriptText = transcript.segments.joinToString("\\n") { "[${it.startMs}ms] ${it.text.trim()}" }.take(30000)
+        val transcriptText = transcript.segments.joinToString("\n") { segment -> "[${segment.startMs}ms] ${segment.text.trim()}" }.take(30000)
         val labels = JSONArray()
         visualLabels.take(24).forEach { label -> labels.put(JSONObject().put("label", label.text.take(80)).put("confidence", label.confidence.toDouble()).put("timestamp_ms", label.timestampMs)) }
         require(transcriptText.isNotBlank() || labels.length() > 0) { "There is not enough analysed evidence to generate Shorts metadata." }
