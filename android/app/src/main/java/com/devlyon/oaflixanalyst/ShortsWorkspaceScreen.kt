@@ -59,7 +59,7 @@ fun ShortsWorkspaceScreen(
     ) {
         Text("SHORTS STUDIO", color = ShortsBlue, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
         Text("Analyse a short video", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Upload a vertical clip to analyse its actual audio and visuals, then review the generated metadata and suggested moments.", color = ShortsMuted, fontSize = 13.sp, lineHeight = 19.sp)
+        Text("Upload a vertical clip to run the existing on-device audio and visual analysis, then review its transcript, story metadata and suggested moments.", color = ShortsMuted, fontSize = 13.sp, lineHeight = 19.sp)
         Column(Modifier.fillMaxWidth().background(ShortsPanel, RoundedCornerShape(16.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("UPLOAD A VIDEO", color = ShortsBlue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             Text(selectedVideoName ?: "No short selected", color = Color.White, fontWeight = FontWeight.SemiBold)
