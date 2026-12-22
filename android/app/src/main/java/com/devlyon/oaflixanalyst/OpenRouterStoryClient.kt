@@ -28,7 +28,9 @@ object OpenRouterStoryClient {
     suspend fun generate(
         accessToken: String,
         transcript: TranscriptionResult,
-        visualLabels: List<VisualLabel>
+        visualLabels: List<VisualLabel>,
+        sceneChanges: List<SceneChange> = emptyList(),
+        sourceName: String = ""
     ): AiStoryDraft = withContext(Dispatchers.IO) {
         require(accessToken.isNotBlank()) { "Sign in to OAFLIX Analyst before generating AI metadata." }
         val transcriptText = transcript.segments.joinToString("\n") { segment ->
@@ -41,9 +43,20 @@ object OpenRouterStoryClient {
                 .put("confidence", label.confidence.toDouble())
                 .put("timestamp_ms", label.timestampMs))
         }
+        val scenes = JSONArray()
+        sceneChanges.take(24).forEach { scene ->
+            scenes.put(JSONObject()
+                .put("timestamp_ms", scene.timestampMs)
+                .put("visual_difference", scene.visualDifference.toDouble())
+                .put("meaning", "visual transition only; semantic content is unknown"))
+        }
         val body = JSONObject()
             .put("transcript", transcriptText)
             .put("visual_labels", labels)
+            .put("scene_notes", scenes)
+            .put("media_context", JSONObject()
+                .put("source_name", sourceName.take(120))
+                .put("context_rule", "filename is a label only, not proof of plot events"))
             .put("advisory_format", "single_words")
         val connection = (URL(FUNCTION_URL).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
