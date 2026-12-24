@@ -9,6 +9,14 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class AnalysisCancellationTest {
+    @Test fun throwingNativeAbortDoesNotBreakCancellationState() {
+        val cancellation = AnalysisCancellation()
+        cancellation.attachNativeAbort { error("native abort failed") }
+        cancellation.request()
+        assertTrue(cancellation.isRequested)
+        cancellation.check()
+    }
+
     @Test fun cancellationBeforeNativeStartupStillAborts() {
         val cancellation = AnalysisCancellation()
         var signals = 0
