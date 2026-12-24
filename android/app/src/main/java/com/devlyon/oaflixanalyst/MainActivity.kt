@@ -973,7 +973,7 @@ private fun AnalystApp(activity: android.app.Activity) {
 
     var confirmPracticeReplacement by remember { mutableStateOf(false) }
     fun choosePracticeVideo(confirmed: Boolean = false) {
-        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null || compressionRunning || pendingCompressionSource != null) {
             selectionMessage = "Finish or cancel the current operation before loading the practice video."
             return
         }
@@ -1126,7 +1126,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                         onConvertLandscape = {
                             val source = selectedVideo
                             if (source != null && inspection != null && analysisSnapshot?.isBusy != true &&
-                                clipExportJob?.isActive != true && !landscapeRunning && pendingLandscapeSource == null) {
+                                clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning && pendingLandscapeSource == null && pendingCompressionSource == null) {
                                 pendingLandscapeSource = source.toString()
                                 val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_")
                                     .take(60).ifBlank { "OAFLIX-video" }
@@ -1176,7 +1176,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                             }
                             val duration = inspection?.durationMs
                             if (source != null && modelId != null && duration != null &&
-                                analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning) {
+                                analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning) {
                                 persistEdits()
                                 clearEditorSession()
                                 analysisError = null
