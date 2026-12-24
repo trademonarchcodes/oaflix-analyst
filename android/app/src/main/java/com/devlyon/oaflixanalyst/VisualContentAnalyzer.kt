@@ -98,8 +98,8 @@ class VisualContentAnalyzer(
         }
 
     private companion object {
-        const val MAX_FRAMES = 24
-        const val SAMPLE_INTERVAL_MS = 5_000L
+        const val MAX_FRAMES = 8
+        const val SAMPLE_INTERVAL_MS = 12_000L
         const val MAX_LABELS = 30
     }
 }
