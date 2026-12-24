@@ -37,6 +37,7 @@ data class AnalysisJobSnapshot(
     val sourceName: String,
     val durationMs: Long,
     val modelId: String,
+    val subtitleUri: String? = null,
     val stage: String,
     val progress: Float,
     val error: String? = null,
@@ -65,6 +66,7 @@ object AnalysisJobStore {
             .put("sourceName", snapshot.sourceName)
             .put("durationMs", snapshot.durationMs)
             .put("modelId", snapshot.modelId)
+            .put("subtitleUri", snapshot.subtitleUri ?: JSONObject.NULL)
             .put("stage", snapshot.stage)
             .put("progress", snapshot.progress.toDouble())
             .put("error", snapshot.error ?: JSONObject.NULL)
@@ -177,6 +179,7 @@ object AnalysisJobStore {
             sourceName = json.optString("sourceName", "Selected video"),
             durationMs = json.optLong("durationMs"),
             modelId = json.optString("modelId"),
+            subtitleUri = json.optString("subtitleUri").takeUnless { it.isBlank() || it == "null" },
             stage = json.optString("stage", "Ready"),
             progress = json.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
             error = json.optString("error").takeUnless { it == "null" || it.isBlank() },
@@ -271,7 +274,7 @@ class AnalysisForegroundService : Service() {
                             run.cancellation.check()
                             val snapshot = run.snapshot
                             result = AnalysisRunner(applicationContext, run.cancellation).analyse(
-                                Uri.parse(snapshot.sourceUri), snapshot.durationMs, snapshot.modelId,
+                                Uri.parse(snapshot.sourceUri), snapshot.durationMs, snapshot.modelId, snapshot.subtitleUri,
                                 onStage = { phase, stage -> publishProgress(run, phase = phase, stage = stage) },
                                 onProgress = { progress -> publishProgress(run, progress = progress) }
                             )

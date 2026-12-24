@@ -33,6 +33,7 @@ class AnalysisRunner(context: Context, private val cancellation: AnalysisCancell
         source: Uri,
         durationMs: Long,
         modelId: String,
+        subtitleUri: String? = null,
         onStage: (AnalysisPhase, String) -> Unit = { _, _ -> },
         onProgress: (Float) -> Unit = {}
     ): VideoAnalysisResult = withContext(Dispatchers.IO) {
@@ -57,22 +58,31 @@ class AnalysisRunner(context: Context, private val cancellation: AnalysisCancell
             return@withContext VideoAnalysisResult(template,scenes,candidates,emptyList(),story)
         }
         onStage(AnalysisPhase.PREPARATION, "Verifying offline speech model")
-        val model = models.verifiedModelFile(modelId)
-            ?: throw IllegalStateException("Download a Whisper model before starting analysis.")
+        val model = if (subtitleUri.isNullOrBlank()) {
+            models.verifiedModelFile(modelId)
+                ?: throw IllegalStateException("Import an SRT/VTT subtitle file or download an offline speech model before starting analysis.")
+        } else null
         cancellation.check()
         coroutineContext.ensureActive()
         workspace.recoverAbandonedWork()
         val job = workspace.beginJob(source)
         try {
             coroutineContext.ensureActive()
-            onStage(AnalysisPhase.PREPARATION, "Preparing audio")
-            val wav = AudioToWavConverter.convert(appContext, source, job) { progress ->
-                onProgress(progress.coerceIn(0f, 1f) * 0.25f)
-            }
-            coroutineContext.ensureActive()
-            onStage(AnalysisPhase.SPEECH, "Recognising speech offline")
-            val transcript = recognizer.transcribe(wav, model, null) { progress ->
-                onProgress(0.25f + progress.coerceIn(0f, 1f) * 0.45f)
+            val transcript = if (!subtitleUri.isNullOrBlank()) {
+                onStage(AnalysisPhase.SPEECH, "Importing existing subtitles (no speech model needed)")
+                ImportedSubtitleReader.read(appContext, Uri.parse(subtitleUri), durationMs).also {
+                    onProgress(0.70f)
+                }
+            } else {
+                onStage(AnalysisPhase.PREPARATION, "Preparing audio")
+                val wav = AudioToWavConverter.convert(appContext, source, job) { progress ->
+                    onProgress(progress.coerceIn(0f, 1f) * 0.25f)
+                }
+                coroutineContext.ensureActive()
+                onStage(AnalysisPhase.SPEECH, "Recognising speech offline")
+                recognizer.transcribe(wav, checkNotNull(model), null) { progress ->
+                    onProgress(0.25f + progress.coerceIn(0f, 1f) * 0.45f)
+                }
             }
             coroutineContext.ensureActive()
             onStage(AnalysisPhase.SCENES, "Detecting visual scene changes")

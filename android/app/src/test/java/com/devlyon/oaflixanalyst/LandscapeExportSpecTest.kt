@@ -23,6 +23,24 @@ class LandscapeExportSpecTest {
         assertTrue(LandscapeExportSpec.retainsMedia(-1, true, 10_000_000, true))
     }
 
+
+    @Test fun compressionBitrateTargetsStayWithinQualityAndSizeBudgets() {
+        val originalBytes = 200L * 1024L * 1024L
+        val durationMs = 10L * 60L * 1000L
+        val light = VideoCompressionSpec.targetVideoBitrate(originalBytes, durationMs, VideoCompressionPreset.LIGHT)
+        val balanced = VideoCompressionSpec.targetVideoBitrate(originalBytes, durationMs, VideoCompressionPreset.BALANCED)
+        val strong = VideoCompressionSpec.targetVideoBitrate(originalBytes, durationMs, VideoCompressionPreset.STRONG)
+        assertTrue(light >= balanced)
+        assertTrue(balanced >= strong)
+        assertTrue(balanced < 700_000)
+        assertTrue(strong < balanced)
+    }
+
+    @Test fun compressionSavedPercentageReflectsActualOutputSize() {
+        assertTrue(VideoCompressionSpec.savedPercent(200L, 50L) == 75)
+        assertTrue(VideoCompressionSpec.savedPercent(200L, 200L) == 0)
+    }
+
     @Test fun rejectsLostAudioTruncatedVideoOrEmptyVideo() {
         assertFalse(LandscapeExportSpec.retainsMedia(10_000_000, true, 10_000_000, false))
         assertFalse(LandscapeExportSpec.retainsMedia(10_000_000, true, 8_000_000, true))

@@ -547,6 +547,80 @@ private fun AnalystApp(activity: android.app.Activity) {
         }
     }
 
+    var compressionPreset by rememberSaveable { mutableStateOf(VideoCompressionPreset.BALANCED) }
+    var pendingCompressionSource by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCompressionDurationMs by rememberSaveable { mutableLongStateOf(0L) }
+    var pendingCompressionPreset by remember { mutableStateOf(VideoCompressionPreset.BALANCED) }
+    var pendingCompressionDestination by rememberSaveable { mutableStateOf<String?>(null) }
+    var compressionRunning by remember { mutableStateOf(false) }
+    var compressionProgress by remember { mutableFloatStateOf(0f) }
+    var compressionMessage by remember { mutableStateOf<String?>(null) }
+    var compressionError by remember { mutableStateOf<String?>(null) }
+    var compressionResult by remember { mutableStateOf<String?>(null) }
+    val compressionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { destination ->
+        if (destination == null) pendingCompressionSource = null
+        else pendingCompressionDestination = destination.toString()
+    }
+    LaunchedEffect(pendingCompressionDestination, authSession?.email) {
+        if (authSession == null) return@LaunchedEffect
+        val destination = pendingCompressionDestination?.let(Uri::parse) ?: return@LaunchedEffect
+        val source = pendingCompressionSource?.let(Uri::parse)
+        val duration = pendingCompressionDurationMs
+        val preset = pendingCompressionPreset
+        pendingCompressionDestination = null
+        pendingCompressionSource = null
+        if (source == null || duration <= 0L || clipExportJob?.isActive == true || analysisSnapshot?.isBusy == true) {
+            compressionError = "Could not start compression. Select the video again and retry."
+            return@LaunchedEffect
+        }
+        compressionRunning = true
+        compressionProgress = 0f
+        compressionError = null
+        compressionResult = null
+        compressionMessage = "Reading original file size…"
+        clipExportJob = scope.launch {
+            var output: java.io.File? = null
+            var saved = false
+            try {
+                val originalBytes = withContext(Dispatchers.IO) {
+                    val descriptorLength = runCatching { context.contentResolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L }.getOrDefault(-1L)
+                    if (descriptorLength > 0L) descriptorLength
+                    else if (source.scheme == "file") java.io.File(source.path ?: "").length()
+                    else -1L
+                }
+                if (originalBytes <= 0L) throw IOException("Android could not determine this file's size. Copy it to device storage and try again.")
+                compressionMessage = "Re-encoding video on this device…"
+                output = clipExporter.exportCompressed(source, originalBytes, duration, preset) { compressionProgress = it }
+                val compressedBytes = output.length()
+                compressionMessage = "Saving and checking compressed MP4…"
+                clipExporter.copyTo(output, destination)
+                output = null
+                compressionProgress = 1f
+                compressionResult = "Original: %.1f MB  →  Compressed: %.1f MB  •  %d%% smaller".format(
+                    originalBytes / 1048576.0, compressedBytes / 1048576.0,
+                    VideoCompressionSpec.savedPercent(originalBytes, compressedBytes)
+                )
+                compressionMessage = "Compressed copy saved. Your original video is unchanged."
+                saved = true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                compressionMessage = "Compression cancelled. Your original video is unchanged."
+                throw cancelled
+            } catch (failure: Exception) {
+                compressionMessage = null
+                compressionError = failure.message ?: "Could not compress this video."
+            } finally {
+                output?.delete()
+                if (!saved) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, destination) }
+                    }
+                }
+                compressionRunning = false
+                clipExportJob = null
+            }
+        }
+    }
+
     val clipExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { destination ->
         val request = pendingClip
         pendingClip = null
@@ -725,6 +799,10 @@ private fun AnalystApp(activity: android.app.Activity) {
         if (selectedModelId !in installedModelIds) selectedModelId = installedModelIds.firstOrNull()
     }
 
+    // Subtitle selection is declared before restoration reads the saved job snapshot.
+    var importedSubtitleUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var importedSubtitleName by rememberSaveable { mutableStateOf<String?>(null) }
+
     // Restore the project once. Subsequent service polling must never overwrite editor changes.
     LaunchedEffect(context, authSession?.email) {
         val email = authSession?.email ?: return@LaunchedEffect
@@ -738,7 +816,9 @@ private fun AnalystApp(activity: android.app.Activity) {
                 restoredSourceUri = snapshot.sourceUri
                 selectedVideo = runCatching { Uri.parse(snapshot.sourceUri) }.getOrNull()
                 selectedName = snapshot.sourceName
-                if (snapshot.modelId.isNotBlank()) selectedModelId = snapshot.modelId
+                if (snapshot.modelId.isNotBlank() && snapshot.modelId != "subtitle-import") selectedModelId = snapshot.modelId
+                importedSubtitleUri = snapshot.subtitleUri
+                importedSubtitleName = snapshot.subtitleUri?.substringAfterLast('/')?.take(48)
                 inspection = null
                 inspectionError = null
             }
@@ -827,6 +907,14 @@ private fun AnalystApp(activity: android.app.Activity) {
     // its result until account restoration completes instead of dropping it.
     var pendingVideoUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDurableGrant by rememberSaveable { mutableStateOf(false) }
+    val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            importedSubtitleUri = uri.toString()
+            importedSubtitleName = uri.lastPathSegment?.substringAfterLast('/') ?: "Subtitle file"
+            selectionMessage = "Subtitle file selected. Speech recognition model download can be skipped for this video."
+        }
+    }
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -842,7 +930,7 @@ private fun AnalystApp(activity: android.app.Activity) {
         val uri = pendingVideoUri?.let(Uri::parse) ?: return@LaunchedEffect
         val durableGrant = pendingDurableGrant
         pendingVideoUri = null
-        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null || compressionRunning || pendingCompressionSource != null) {
             selectionMessage = "Finish or cancel the current operation before selecting another video."
             screen = Screen.ANALYSIS
             return@LaunchedEffect
@@ -885,7 +973,7 @@ private fun AnalystApp(activity: android.app.Activity) {
 
     var confirmPracticeReplacement by remember { mutableStateOf(false) }
     fun choosePracticeVideo(confirmed: Boolean = false) {
-        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null || compressionRunning || pendingCompressionSource != null) {
             selectionMessage = "Finish or cancel the current operation before loading the practice video."
             return
         }
@@ -903,7 +991,7 @@ private fun AnalystApp(activity: android.app.Activity) {
     }
 
     fun chooseVideo() {
-        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null || compressionRunning || pendingCompressionSource != null) {
             selectionMessage = "Finish or cancel the current operation before selecting another video."
             screen = Screen.ANALYSIS
             return
@@ -1005,16 +1093,40 @@ private fun AnalystApp(activity: android.app.Activity) {
                         inspection = inspection,
                         inspectionError = inspectionError,
                         selectionMessage = selectionMessage,
-                        isExportingVideo = clipExportJob?.isActive == true || landscapeRunning,
+                        isExportingVideo = clipExportJob?.isActive == true || landscapeRunning || compressionRunning,
                         isConvertingLandscape = landscapeRunning,
                         landscapeProgress = landscapeProgress,
                         landscapeMessage = landscapeMessage,
                         landscapeError = landscapeError,
                         landscapeSavedUri = landscapeSavedUri,
+                        isCompressingVideo = compressionRunning,
+                        compressionProgress = compressionProgress,
+                        compressionMessage = compressionMessage,
+                        compressionError = compressionError,
+                        compressionResult = compressionResult,
+                        compressionPreset = compressionPreset,
+                        onSelectCompressionPreset = { compressionPreset = it },
+                        onCompressVideo = {
+                            val source = selectedVideo
+                            val duration = inspection?.durationMs
+                            if (source != null && duration != null && !compressionRunning &&
+                                clipExportJob?.isActive != true && !landscapeRunning && analysisSnapshot?.isBusy != true) {
+                                pendingCompressionSource = source.toString()
+                                pendingCompressionDurationMs = duration
+                                pendingCompressionPreset = compressionPreset
+                                val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                    .take(60).ifBlank { "OAFLIX-video" }
+                                runCatching { compressionLauncher.launch(name + "-compressed.mp4") }.onFailure {
+                                    pendingCompressionSource = null
+                                    compressionError = "Android could not open the save dialog. Try again."
+                                }
+                            }
+                        },
+                        onCancelCompression = { if (compressionRunning) clipExportJob?.cancel() },
                         onConvertLandscape = {
                             val source = selectedVideo
                             if (source != null && inspection != null && analysisSnapshot?.isBusy != true &&
-                                clipExportJob?.isActive != true && !landscapeRunning && pendingLandscapeSource == null) {
+                                clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning && pendingLandscapeSource == null && pendingCompressionSource == null) {
                                 pendingLandscapeSource = source.toString()
                                 val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_")
                                     .take(60).ifBlank { "OAFLIX-video" }
@@ -1051,14 +1163,20 @@ private fun AnalystApp(activity: android.app.Activity) {
                         timing = analysisSnapshot?.timing,
                         error = analysisError,
                         hasTranscript = transcription != null,
+                        importedSubtitleName = importedSubtitleName,
+                        onChooseSubtitles = { subtitlePicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")) },
                         sceneAnalysis = sceneAnalysis,
                         shortsCandidates = shortsCandidates,
                         onStartAnalysis = {
                             val source = selectedVideo
-                            val modelId = if (practiceSource && guide?.current != null) PRACTICE_MODEL else selectedModelId
+                            val modelId = when {
+                                practiceSource && guide?.current != null -> PRACTICE_MODEL
+                                !importedSubtitleUri.isNullOrBlank() -> "subtitle-import"
+                                else -> selectedModelId
+                            }
                             val duration = inspection?.durationMs
                             if (source != null && modelId != null && duration != null &&
-                                analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning) {
+                                analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning) {
                                 persistEdits()
                                 clearEditorSession()
                                 analysisError = null
@@ -1067,7 +1185,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                                 val initial = AnalysisJobSnapshot(
                                     status = "running", sourceUri = source.toString(),
                                     sourceName = selectedName, durationMs = duration,
-                                    modelId = modelId, stage = "Starting analysis", progress = 0f
+                                    modelId = modelId, subtitleUri = importedSubtitleUri, stage = "Starting analysis", progress = 0f
                                 )
                                 runCatching {
                                     AnalysisForegroundService.start(context, initial)
@@ -1117,7 +1235,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                         clipExportBlocked = analysisSnapshot?.isBusy == true || landscapeRunning,
                         onExportClip = { start, end, name, vertical ->
                             val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "OAFLIX-clip" } + ".mp4"
-                            if (analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning) {
+                            if (analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning) {
                                 pendingClip = ClipExportRequest(start, end, safeName, vertical)
                                 clipExportLauncher.launch(safeName)
                             }
@@ -1675,6 +1793,15 @@ private fun AnalysisScreen(
     landscapeMessage: String?,
     landscapeError: String?,
     landscapeSavedUri: Uri?,
+    isCompressingVideo: Boolean,
+    compressionProgress: Float,
+    compressionMessage: String?,
+    compressionError: String?,
+    compressionResult: String?,
+    compressionPreset: VideoCompressionPreset,
+    onSelectCompressionPreset: (VideoCompressionPreset) -> Unit,
+    onCompressVideo: () -> Unit,
+    onCancelCompression: () -> Unit,
     onConvertLandscape: () -> Unit,
     onCancelLandscape: () -> Unit,
     onOpenLandscape: () -> Unit,
@@ -1694,6 +1821,8 @@ private fun AnalysisScreen(
     timing: AnalysisTiming?,
     error: String?,
     hasTranscript: Boolean,
+    importedSubtitleName: String?,
+    onChooseSubtitles: () -> Unit,
     sceneAnalysis: SceneAnalysisResult?,
     shortsCandidates: List<ShortsCandidate>,
     onStartAnalysis: () -> Unit,
@@ -1732,6 +1861,21 @@ private fun AnalysisScreen(
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(17.dp)
     ) {
+        item {
+            Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("SPEECH INPUT", color = BlueBright, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, letterSpacing = 1.sp)
+                    Text(
+                        importedSubtitleName?.let { "Using subtitles: $it" } ?: "Have an SRT or VTT subtitle file?",
+                        color = White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp
+                    )
+                    Text("Import existing captions to skip audio transcription and model downloads. Video and subtitle timings are kept together.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                    OutlinedButton(onClick = onChooseSubtitles, enabled = !isRunning, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (importedSubtitleName == null) "Import SRT / VTT subtitles" else "Replace subtitle file")
+                    }
+                }
+            }
+        }
         if (guide?.session?.current != null) item {
             val current=guide.session.current
             Column(Modifier.fillMaxWidth().padding(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -1851,6 +1995,42 @@ private fun AnalysisScreen(
                 landscapeError?.let { Text(it, color = Color(0xFFFF9B9B), fontSize = 12.sp) }
                 }
                 }
+            }
+        }
+        if (hasVideo || isCompressingVideo || compressionMessage != null || compressionError != null) item {
+            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(15.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("REDUCE VIDEO FILE SIZE", color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Re-encode the complete video locally as H.264/AAC. The original stays untouched. Balanced targets about 48 MB; the actual result depends on video length, motion and source quality.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    VideoCompressionPreset.entries.forEach { preset ->
+                        if (compressionPreset == preset) Button(onClick = { onSelectCompressionPreset(preset) }, enabled = !isCompressingVideo,
+                            modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 9.dp)) {
+                            Text(preset.label, fontSize = 11.sp)
+                        } else OutlinedButton(onClick = { onSelectCompressionPreset(preset) }, enabled = !isCompressingVideo,
+                            modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 9.dp)) {
+                            Text(preset.label, fontSize = 11.sp)
+                        }
+                    }
+                }
+                Text(when (compressionPreset) {
+                    VideoCompressionPreset.LIGHT -> "Light: prioritises clarity; aims for up to about 50 MB."
+                    VideoCompressionPreset.BALANCED -> "Balanced: 720p ceiling; aims for about 48 MB."
+                    VideoCompressionPreset.STRONG -> "Strong: 480p ceiling; aims for about 35 MB."
+                }, color = Muted, fontSize = 11.sp)
+                if (isCompressingVideo) {
+                    LinearProgressIndicator(progress = { compressionProgress }, modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
+                    Text("${(compressionProgress * 100).toInt()}%", color = BlueBright, fontSize = 12.sp)
+                    OutlinedButton(onClick = onCancelCompression, modifier = Modifier.fillMaxWidth()) { Text("CANCEL COMPRESSION") }
+                } else {
+                    Button(onClick = onCompressVideo, enabled = hasVideo && inspection != null && !isRunning && !isExportingVideo,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text("COMPRESS VIDEO & SAVE COPY", fontWeight = FontWeight.Bold)
+                    }
+                }
+                compressionMessage?.let { Text(it, color = BlueBright, fontSize = 12.sp) }
+                compressionResult?.let { Text(it, color = Color(0xFF8FE0A2), fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                compressionError?.let { Text(it, color = Color(0xFFFF9B9B), fontSize = 12.sp) }
             }
         }
         item {

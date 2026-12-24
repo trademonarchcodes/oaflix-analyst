@@ -11,6 +11,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.VideoEncoderSettings
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -26,6 +28,25 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+enum class VideoCompressionPreset(val label: String, val targetMegabytes: Int, val maxHeight: Int, val sourceBitrateFactor: Double) {
+    LIGHT("Light", 50, 1080, 0.65),
+    BALANCED("Balanced", 48, 720, 0.40),
+    STRONG("Strong", 35, 480, 0.25)
+}
+
+internal object VideoCompressionSpec {
+    fun targetVideoBitrate(originalBytes: Long, durationMs: Long, preset: VideoCompressionPreset): Int {
+        require(originalBytes > 0L && durationMs > 0L) { "Could not determine the source video size or duration." }
+        val sourceTotalBitrate = (originalBytes.toDouble() * 8_000.0 / durationMs).toLong()
+        val targetTotalBitrate = (preset.targetMegabytes.toDouble() * 1024.0 * 1024.0 * 8_000.0 / durationMs).toLong()
+        val qualityLimited = (sourceTotalBitrate * preset.sourceBitrateFactor).toLong()
+        return minOf(qualityLimited, targetTotalBitrate - 128_000L).coerceIn(250_000L, 8_000_000L).toInt()
+    }
+
+    fun savedPercent(originalBytes: Long, compressedBytes: Long): Int =
+        if (originalBytes <= 0L) 0 else (((originalBytes - compressedBytes).toDouble() / originalBytes) * 100.0).toInt().coerceAtLeast(0)
+}
 
 internal object LandscapeExportSpec {
     const val WIDTH = 1280
@@ -61,6 +82,35 @@ class VideoClipExporter(context: Context) {
         return render(source, startMs, endMs, cropVertical, false, onProgress)
     }
 
+    /** Re-encodes the complete source locally at a requested H.264 bitrate; never modifies the original. */
+    suspend fun exportCompressed(
+        source: Uri,
+        originalBytes: Long,
+        durationMs: Long,
+        preset: VideoCompressionPreset,
+        onProgress: (Float) -> Unit = {}
+    ): File {
+        require(originalBytes > 0L && durationMs > 0L) { "Could not read the original file size and duration." }
+        val sourceInfo = withContext(Dispatchers.IO) { inspectTracks { it.setDataSource(appContext, source, null) } }
+        val bitrate = VideoCompressionSpec.targetVideoBitrate(originalBytes, durationMs, preset)
+        var output: File? = null
+        try {
+            val rendered = render(source, null, null, false, false, onProgress, bitrate, preset.maxHeight)
+            output = rendered
+            val info = withContext(Dispatchers.IO) { verifyVideo { it.setDataSource(rendered.absolutePath) } }
+            if (sourceInfo.hasAudio && !info.hasAudio)
+                throw IOException("Compression finished without the original audio track. The original is unchanged.")
+            if (!LandscapeExportSpec.retainsMedia(sourceInfo.durationUs, sourceInfo.hasAudio, info.durationUs, info.hasAudio))
+                throw IOException("Compressed video duration does not match the original.")
+            if (rendered.length() >= originalBytes)
+                throw IOException("This source is already highly compressed. The new copy was not smaller, so it was discarded.")
+            return rendered
+        } catch (failure: Throwable) {
+            output?.delete()
+            throw failure
+        }
+    }
+
     /** Full-length 16:9 export. No time clipping, edge cropping or speech-model dependency. */
     suspend fun exportLandscape(source: Uri, onProgress: (Float) -> Unit = {}): File {
         val sourceInfo = withContext(Dispatchers.IO) {
@@ -91,7 +141,9 @@ class VideoClipExporter(context: Context) {
         endMs: Long?,
         cropVertical: Boolean,
         stretchLandscape: Boolean,
-        onProgress: (Float) -> Unit
+        onProgress: (Float) -> Unit,
+        videoBitrate: Int? = null,
+        maxHeight: Int? = null
     ): File = withContext(Dispatchers.Main.immediate) {
         val outputDir = appContext.cacheDir.resolve("clip-exports").apply { mkdirs() }
         val output = outputDir.resolve("oaflix-clip-${UUID.randomUUID()}.mp4")
@@ -119,14 +171,22 @@ class VideoClipExporter(context: Context) {
                             1280,
                             Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
                         )
-                    ) else listOf(Presentation.createForHeight(720))
+                    ) else listOf(Presentation.createForHeight(maxHeight ?: 720))
                 )
             )
             .build()
+        val transformerBuilder = Transformer.Builder(appContext)
+            .setVideoMimeType(MimeTypes.VIDEO_H264)
+            .setAudioMimeType(MimeTypes.AUDIO_AAC)
+        if (videoBitrate != null) {
+            transformerBuilder.setEncoderFactory(
+                DefaultEncoderFactory.Builder(appContext)
+                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(videoBitrate).build())
+                    .build()
+            )
+        }
         suspendCancellableCoroutine { continuation ->
-            val transformer = Transformer.Builder(appContext)
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
-                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+            val transformer = transformerBuilder
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: androidx.media3.transformer.Composition, exportResult: ExportResult) {
                         if (continuation.isActive) {
