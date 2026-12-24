@@ -11,7 +11,7 @@ object ImportedSubtitleReader {
             ?: throw IOException("Could not open the selected subtitle file.")
         require(raw.length <= MAX_CHARS) { "Subtitle file is too large to import." }
         val normalized = raw.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
-        val blocks = normalized.split(Regex("\n\s*\n"))
+        val blocks = normalized.split(Regex("""\n\s*\n"""))
         val segments = blocks.mapNotNull { block ->
             val lines = block.lines().map(String::trim)
             val timingIndex = lines.indexOfFirst { it.contains("-->") }
