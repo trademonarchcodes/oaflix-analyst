@@ -991,7 +991,7 @@ private fun AnalystApp(activity: android.app.Activity) {
     }
 
     fun chooseVideo() {
-        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null || compressionRunning || pendingCompressionSource != null) {
             selectionMessage = "Finish or cancel the current operation before selecting another video."
             screen = Screen.ANALYSIS
             return
@@ -1235,7 +1235,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                         clipExportBlocked = analysisSnapshot?.isBusy == true || landscapeRunning,
                         onExportClip = { start, end, name, vertical ->
                             val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "OAFLIX-clip" } + ".mp4"
-                            if (analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning) {
+                            if (analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning) {
                                 pendingClip = ClipExportRequest(start, end, safeName, vertical)
                                 clipExportLauncher.launch(safeName)
                             }
