@@ -33,6 +33,11 @@ class LandscapeExportSpecTest {
         assertTrue(light >= balanced)
         assertTrue(balanced >= strong)
         assertTrue(balanced < 700_000)
+        assertTrue(VideoCompressionPreset.LIGHT.targetMegabytes <= 45)
+        assertTrue(VideoCompressionPreset.BALANCED.targetMegabytes <= 45)
+        assertTrue(VideoCompressionPreset.STRONG.targetMegabytes <= 45)
+        assertTrue(VideoCompressionPreset.LIGHT.targetMegabytes == 43)
+        assertTrue(VideoCompressionPreset.BALANCED.targetMegabytes == 42)
         assertTrue(strong < balanced)
     }
 

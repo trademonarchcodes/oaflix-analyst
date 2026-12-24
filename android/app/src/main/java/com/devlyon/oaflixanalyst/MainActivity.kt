@@ -2001,7 +2001,7 @@ private fun AnalysisScreen(
             Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(15.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("REDUCE VIDEO FILE SIZE", color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                Text("Re-encode the complete video locally as H.264/AAC. The original stays untouched. Balanced targets about 48 MB; the actual result depends on video length, motion and source quality.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+                Text("Re-encode the complete video locally as H.264/AAC. The original stays untouched. All presets target 43 MB or less to leave room under 45 MB; actual size depends on video length, motion and source quality.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     VideoCompressionPreset.entries.forEach { preset ->
                         if (compressionPreset == preset) Button(onClick = { onSelectCompressionPreset(preset) }, enabled = !isCompressingVideo,
@@ -2014,9 +2014,9 @@ private fun AnalysisScreen(
                     }
                 }
                 Text(when (compressionPreset) {
-                    VideoCompressionPreset.LIGHT -> "Light: prioritises clarity; aims for up to about 50 MB."
-                    VideoCompressionPreset.BALANCED -> "Balanced: 720p ceiling; aims for about 48 MB."
-                    VideoCompressionPreset.STRONG -> "Strong: 480p ceiling; aims for about 35 MB."
+                    VideoCompressionPreset.LIGHT -> "Light: prioritises clarity; targets about 43 MB or less."
+                    VideoCompressionPreset.BALANCED -> "Balanced: 720p ceiling; targets about 42 MB or less."
+                    VideoCompressionPreset.STRONG -> "Strong: 480p ceiling; targets about 35 MB or less."
                 }, color = Muted, fontSize = 11.sp)
                 if (isCompressingVideo) {
                     LinearProgressIndicator(progress = { compressionProgress }, modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
