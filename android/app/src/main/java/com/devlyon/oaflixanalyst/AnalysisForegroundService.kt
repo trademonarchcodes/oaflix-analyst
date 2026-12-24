@@ -562,9 +562,10 @@ class AnalysisForegroundService : Service() {
                 updateRunSnapshot(context, run, cancelling)
                 run.cancellation.request()
                 run.notifyCancelling?.invoke()
-                run.job?.cancel()
-                // Don't permit restart yet: the native resources and working
-                // directory must be released by the existing job's finally block.
+                // Do not cancel the coroutine thread while a platform MediaCodec or
+                // ML Kit task owns buffers. The shared token stops work at safe
+                // checkpoints; Whisper receives its native abort signal immediately.
+                // Keep the run busy until its finally block releases all resources.
             }
             run.snapshot
         }
