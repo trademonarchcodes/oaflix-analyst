@@ -962,8 +962,8 @@ private fun AnalystApp(activity: android.app.Activity) {
             containerColor = Night,
             bottomBar = {
                 Row(
-                    Modifier.fillMaxWidth().background(Color(0xFF0A111D)).padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceAround,
+                    Modifier.fillMaxWidth().background(Color(0xFF0A111D)).padding(horizontal = 4.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     NavItem("⌂", "Home", screen == Screen.HOME) { screen = Screen.HOME }
@@ -988,6 +988,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                     Screen.SHORTS -> ShortsWorkspaceScreen(
                         selectedVideoName = if (selectedVideo == null) null else selectedName,
                         analysisRunning = analysisSnapshot?.isBusy == true,
+                        canGenerateMetadata = transcription != null,
                         onChooseVideo = { chooseVideo() },
                         onOpenAnalysis = { screen = Screen.ANALYSIS },
                         onOpenResults = { screen = Screen.RESULTS; resultTab = "Overview" },
@@ -1451,14 +1452,26 @@ private fun AnalystLoginScreen(message: String?, busy: Boolean, onSignIn: (Strin
 }
 
 @Composable
-private fun NavItem(icon: String, label: String, selected: Boolean, onClick: () -> Unit) {
+private fun RowScope.NavItem(icon: String, label: String, selected: Boolean, onClick: () -> Unit) {
     Column(
-        Modifier.widthIn(min = 76.dp).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp),
+        Modifier
+            .weight(1f)
+            .background(if (selected) Color(0xFF142A43) else Color.Transparent, RoundedCornerShape(13.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text(icon, fontSize = 25.sp, color = if (selected) BlueBright else Muted, fontWeight = FontWeight.Bold)
-        Text(label, fontSize = 12.sp, color = if (selected) BlueBright else Muted, fontWeight = FontWeight.ExtraBold)
+        Text(icon, fontSize = 21.sp, color = if (selected) BlueBright else Muted, fontWeight = FontWeight.Bold)
+        Text(
+            label,
+            fontSize = 10.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            color = if (selected) BlueBright else Muted,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 
