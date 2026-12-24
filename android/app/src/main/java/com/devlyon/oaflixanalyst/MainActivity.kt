@@ -930,7 +930,7 @@ private fun AnalystApp(activity: android.app.Activity) {
         val uri = pendingVideoUri?.let(Uri::parse) ?: return@LaunchedEffect
         val durableGrant = pendingDurableGrant
         pendingVideoUri = null
-        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null) {
+        if (analysisSnapshot?.isBusy == true || clipExportJob?.isActive == true || landscapeRunning || pendingLandscapeSource != null || compressionRunning || pendingCompressionSource != null) {
             selectionMessage = "Finish or cancel the current operation before selecting another video."
             screen = Screen.ANALYSIS
             return@LaunchedEffect
@@ -1093,12 +1093,36 @@ private fun AnalystApp(activity: android.app.Activity) {
                         inspection = inspection,
                         inspectionError = inspectionError,
                         selectionMessage = selectionMessage,
-                        isExportingVideo = clipExportJob?.isActive == true || landscapeRunning,
+                        isExportingVideo = clipExportJob?.isActive == true || landscapeRunning || compressionRunning,
                         isConvertingLandscape = landscapeRunning,
                         landscapeProgress = landscapeProgress,
                         landscapeMessage = landscapeMessage,
                         landscapeError = landscapeError,
                         landscapeSavedUri = landscapeSavedUri,
+                        isCompressingVideo = compressionRunning,
+                        compressionProgress = compressionProgress,
+                        compressionMessage = compressionMessage,
+                        compressionError = compressionError,
+                        compressionResult = compressionResult,
+                        compressionPreset = compressionPreset,
+                        onSelectCompressionPreset = { compressionPreset = it },
+                        onCompressVideo = {
+                            val source = selectedVideo
+                            val duration = inspection?.durationMs
+                            if (source != null && duration != null && !compressionRunning &&
+                                clipExportJob?.isActive != true && !landscapeRunning && analysisSnapshot?.isBusy != true) {
+                                pendingCompressionSource = source.toString()
+                                pendingCompressionDurationMs = duration
+                                pendingCompressionPreset = compressionPreset
+                                val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                    .take(60).ifBlank { "OAFLIX-video" }
+                                runCatching { compressionLauncher.launch(name + "-compressed.mp4") }.onFailure {
+                                    pendingCompressionSource = null
+                                    compressionError = "Android could not open the save dialog. Try again."
+                                }
+                            }
+                        },
+                        onCancelCompression = { if (compressionRunning) clipExportJob?.cancel() },
                         onConvertLandscape = {
                             val source = selectedVideo
                             if (source != null && inspection != null && analysisSnapshot?.isBusy != true &&
@@ -1769,6 +1793,15 @@ private fun AnalysisScreen(
     landscapeMessage: String?,
     landscapeError: String?,
     landscapeSavedUri: Uri?,
+    isCompressingVideo: Boolean,
+    compressionProgress: Float,
+    compressionMessage: String?,
+    compressionError: String?,
+    compressionResult: String?,
+    compressionPreset: VideoCompressionPreset,
+    onSelectCompressionPreset: (VideoCompressionPreset) -> Unit,
+    onCompressVideo: () -> Unit,
+    onCancelCompression: () -> Unit,
     onConvertLandscape: () -> Unit,
     onCancelLandscape: () -> Unit,
     onOpenLandscape: () -> Unit,
@@ -1962,6 +1995,42 @@ private fun AnalysisScreen(
                 landscapeError?.let { Text(it, color = Color(0xFFFF9B9B), fontSize = 12.sp) }
                 }
                 }
+            }
+        }
+        if (hasVideo || isCompressingVideo || compressionMessage != null || compressionError != null) item {
+            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(15.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("REDUCE VIDEO FILE SIZE", color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Re-encode the complete video locally as H.264/AAC. The original stays untouched. Balanced targets about 48 MB; the actual result depends on video length, motion and source quality.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    VideoCompressionPreset.entries.forEach { preset ->
+                        if (compressionPreset == preset) Button(onClick = { onSelectCompressionPreset(preset) }, enabled = !isCompressingVideo,
+                            modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 9.dp)) {
+                            Text(preset.label, fontSize = 11.sp)
+                        } else OutlinedButton(onClick = { onSelectCompressionPreset(preset) }, enabled = !isCompressingVideo,
+                            modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 9.dp)) {
+                            Text(preset.label, fontSize = 11.sp)
+                        }
+                    }
+                }
+                Text(when (compressionPreset) {
+                    VideoCompressionPreset.LIGHT -> "Light: prioritises clarity; aims for up to about 50 MB."
+                    VideoCompressionPreset.BALANCED -> "Balanced: 720p ceiling; aims for about 48 MB."
+                    VideoCompressionPreset.STRONG -> "Strong: 480p ceiling; aims for about 35 MB."
+                }, color = Muted, fontSize = 11.sp)
+                if (isCompressingVideo) {
+                    LinearProgressIndicator(progress = { compressionProgress }, modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
+                    Text("${(compressionProgress * 100).toInt()}%", color = BlueBright, fontSize = 12.sp)
+                    OutlinedButton(onClick = onCancelCompression, modifier = Modifier.fillMaxWidth()) { Text("CANCEL COMPRESSION") }
+                } else {
+                    Button(onClick = onCompressVideo, enabled = hasVideo && inspection != null && !isRunning && !isExportingVideo,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text("COMPRESS VIDEO & SAVE COPY", fontWeight = FontWeight.Bold)
+                    }
+                }
+                compressionMessage?.let { Text(it, color = BlueBright, fontSize = 12.sp) }
+                compressionResult?.let { Text(it, color = Color(0xFF8FE0A2), fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                compressionError?.let { Text(it, color = Color(0xFFFF9B9B), fontSize = 12.sp) }
             }
         }
         item {
