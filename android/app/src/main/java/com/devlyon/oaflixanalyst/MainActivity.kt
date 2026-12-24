@@ -725,6 +725,10 @@ private fun AnalystApp(activity: android.app.Activity) {
         if (selectedModelId !in installedModelIds) selectedModelId = installedModelIds.firstOrNull()
     }
 
+    // Subtitle selection is declared before restoration reads the saved job snapshot.
+    var importedSubtitleUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var importedSubtitleName by rememberSaveable { mutableStateOf<String?>(null) }
+
     // Restore the project once. Subsequent service polling must never overwrite editor changes.
     LaunchedEffect(context, authSession?.email) {
         val email = authSession?.email ?: return@LaunchedEffect
@@ -829,8 +833,6 @@ private fun AnalystApp(activity: android.app.Activity) {
     // its result until account restoration completes instead of dropping it.
     var pendingVideoUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDurableGrant by rememberSaveable { mutableStateOf(false) }
-    var importedSubtitleUri by rememberSaveable { mutableStateOf<String?>(null) }
-    var importedSubtitleName by rememberSaveable { mutableStateOf<String?>(null) }
     val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
