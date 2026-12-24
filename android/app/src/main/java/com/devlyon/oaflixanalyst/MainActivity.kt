@@ -2397,8 +2397,8 @@ private fun ResultsScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = cropVertical, onCheckedChange = { onShortsChange(shortsStartText, shortsEndText, it) })
                             Column {
-                                Text("Portrait 9:16 crop", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                Text("Centre-crops to a vertical frame for Shorts.", color = Muted, fontSize = 10.sp)
+                                Text(if (cropVertical) "Portrait 9:16 output" else "Keep source orientation", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(if (cropVertical) "Centre-crops landscape or portrait footage to a vertical Short." else "Exports the clip in its original orientation; landscape clips are for regular video posts, not YouTube Shorts.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
                             }
                         }
                         Button(onClick = { onExportClip(customStart!!, customEnd!!, "OAFLIX-custom-short", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && customRangeValid && !isExportingClip && !clipExportBlocked) {
