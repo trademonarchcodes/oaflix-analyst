@@ -547,6 +547,80 @@ private fun AnalystApp(activity: android.app.Activity) {
         }
     }
 
+    var compressionPreset by rememberSaveable { mutableStateOf(VideoCompressionPreset.BALANCED) }
+    var pendingCompressionSource by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCompressionDurationMs by rememberSaveable { mutableLongStateOf(0L) }
+    var pendingCompressionPreset by remember { mutableStateOf(VideoCompressionPreset.BALANCED) }
+    var pendingCompressionDestination by rememberSaveable { mutableStateOf<String?>(null) }
+    var compressionRunning by remember { mutableStateOf(false) }
+    var compressionProgress by remember { mutableFloatStateOf(0f) }
+    var compressionMessage by remember { mutableStateOf<String?>(null) }
+    var compressionError by remember { mutableStateOf<String?>(null) }
+    var compressionResult by remember { mutableStateOf<String?>(null) }
+    val compressionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { destination ->
+        if (destination == null) pendingCompressionSource = null
+        else pendingCompressionDestination = destination.toString()
+    }
+    LaunchedEffect(pendingCompressionDestination, authSession?.email) {
+        if (authSession == null) return@LaunchedEffect
+        val destination = pendingCompressionDestination?.let(Uri::parse) ?: return@LaunchedEffect
+        val source = pendingCompressionSource?.let(Uri::parse)
+        val duration = pendingCompressionDurationMs
+        val preset = pendingCompressionPreset
+        pendingCompressionDestination = null
+        pendingCompressionSource = null
+        if (source == null || duration <= 0L || clipExportJob?.isActive == true || analysisSnapshot?.isBusy == true) {
+            compressionError = "Could not start compression. Select the video again and retry."
+            return@LaunchedEffect
+        }
+        compressionRunning = true
+        compressionProgress = 0f
+        compressionError = null
+        compressionResult = null
+        compressionMessage = "Reading original file size…"
+        clipExportJob = scope.launch {
+            var output: java.io.File? = null
+            var saved = false
+            try {
+                val originalBytes = withContext(Dispatchers.IO) {
+                    val descriptorLength = runCatching { context.contentResolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L }.getOrDefault(-1L)
+                    if (descriptorLength > 0L) descriptorLength
+                    else if (source.scheme == "file") java.io.File(source.path ?: "").length()
+                    else -1L
+                }
+                if (originalBytes <= 0L) throw IOException("Android could not determine this file's size. Copy it to device storage and try again.")
+                compressionMessage = "Re-encoding video on this device…"
+                output = clipExporter.exportCompressed(source, originalBytes, duration, preset) { compressionProgress = it }
+                val compressedBytes = output.length()
+                compressionMessage = "Saving and checking compressed MP4…"
+                clipExporter.copyTo(output, destination)
+                output = null
+                compressionProgress = 1f
+                compressionResult = "Original: %.1f MB  →  Compressed: %.1f MB  •  %d%% smaller".format(
+                    originalBytes / 1048576.0, compressedBytes / 1048576.0,
+                    VideoCompressionSpec.savedPercent(originalBytes, compressedBytes)
+                )
+                compressionMessage = "Compressed copy saved. Your original video is unchanged."
+                saved = true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                compressionMessage = "Compression cancelled. Your original video is unchanged."
+                throw cancelled
+            } catch (failure: Exception) {
+                compressionMessage = null
+                compressionError = failure.message ?: "Could not compress this video."
+            } finally {
+                output?.delete()
+                if (!saved) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, destination) }
+                    }
+                }
+                compressionRunning = false
+                clipExportJob = null
+            }
+        }
+    }
+
     val clipExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { destination ->
         val request = pendingClip
         pendingClip = null
