@@ -14,7 +14,7 @@ class AnalysisCancellationTest {
         cancellation.attachNativeAbort { error("native abort failed") }
         cancellation.request()
         assertTrue(cancellation.isRequested)
-        cancellation.check()
+        assertTrue(runCatching { cancellation.check() }.exceptionOrNull() is CancellationException)
     }
 
     @Test fun cancellationBeforeNativeStartupStillAborts() {
