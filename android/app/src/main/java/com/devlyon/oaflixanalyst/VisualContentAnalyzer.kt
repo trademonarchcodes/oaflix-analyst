@@ -9,6 +9,8 @@ import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import com.google.android.gms.tasks.Tasks
 import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -27,7 +29,10 @@ data class StorySuggestions(
 )
 
 /** Samples frames in memory and applies ML Kit's on-device image labeller. */
-class VisualContentAnalyzer(private val context: Context) {
+class VisualContentAnalyzer(
+    private val context: Context,
+    private val cancellation: AnalysisCancellation = AnalysisCancellation()
+) {
     suspend fun analyse(source: Uri, durationMs: Long, onProgress: (Float) -> Unit = {}): List<VisualLabel> =
         withContext(Dispatchers.IO) {
             require(durationMs > 0L) { "Video duration is required for visual recognition." }
@@ -36,15 +41,39 @@ class VisualContentAnalyzer(private val context: Context) {
             val best = linkedMapOf<String, VisualLabel>()
             try {
                 retriever.setDataSource(context, source)
+                cancellation.check()
                 val sampleCount = minOf(MAX_FRAMES, maxOf(1, (durationMs / SAMPLE_INTERVAL_MS).toInt() + 1))
                 for (index in 0 until sampleCount) {
                     currentCoroutineContext().ensureActive()
+                    cancellation.check()
                     val timeMs = if (sampleCount == 1) 0L else (durationMs * index) / sampleCount
                     val frame = retriever.getFrameAtTime(timeMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    currentCoroutineContext().ensureActive()
+                    cancellation.check()
                     if (frame != null) {
                         try {
-                            val labels = Tasks.await(labeler.process(InputImage.fromBitmap(frame, 0)))
+                            val task = labeler.process(InputImage.fromBitmap(frame, 0))
+                            val labels = try {
+                                // ML Kit Tasks are not directly cancellable. Poll in short
+                                // intervals so cancellation stops additional frame work.
+                                while (!task.isComplete) {
+                                    currentCoroutineContext().ensureActive()
+                                    cancellation.check()
+                                    try {
+                                        Tasks.await(task, 100, TimeUnit.MILLISECONDS)
+                                    } catch (_: TimeoutException) {
+                                        // Re-check the cancellation signal.
+                                    }
+                                }
+                                Tasks.await(task)
+                            } catch (cancelled: CancellationException) {
+                                // Keep the bitmap and labeler alive until ML Kit releases
+                                // the frame; then propagate cancellation and clean up safely.
+                                runCatching { Tasks.await(task) }
+                                throw cancelled
+                            }
                             currentCoroutineContext().ensureActive()
+                            cancellation.check()
                             labels.forEach { label ->
                                 val key = label.text.trim().lowercase()
                                 if (key.isNotBlank()) {
@@ -54,6 +83,7 @@ class VisualContentAnalyzer(private val context: Context) {
                             }
                         } finally { if (!frame.isRecycled) frame.recycle() }
                     }
+                    cancellation.check()
                     onProgress((index + 1f) / sampleCount)
                 }
                 best.values.sortedByDescending { it.confidence }.take(MAX_LABELS)
