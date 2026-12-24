@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -283,8 +284,12 @@ fun ShortsWorkspaceScreen(
                 }
 
                 if (metadata == null) {
-                    TextButtonLike(onClick = onOpenResults, enabled = selectedVideoName != null) {
-                        Text("View analysis results", color = if (selectedVideoName != null) ShortsBlueSoft else ShortsMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    TextButton(
+                        onClick = onOpenResults,
+                        enabled = selectedVideoName != null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("View analysis results", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -361,24 +366,3 @@ fun ShortsWorkspaceScreen(
     }
 }
 
-@Composable
-private fun TextButtonLike(
-    onClick: () -> Unit,
-    enabled: Boolean,
-    content: @Composable () -> Unit
-) {
-    androidx.compose.foundation.clickable
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(38.dp)
-            .then(if (enabled) Modifier else Modifier),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        if (enabled) {
-            androidx.compose.material3.TextButton(onClick = onClick, content = content)
-        } else {
-            content()
-        }
-    }
-}
