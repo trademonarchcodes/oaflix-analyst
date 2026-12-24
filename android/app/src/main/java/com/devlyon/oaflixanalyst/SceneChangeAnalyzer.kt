@@ -119,8 +119,8 @@ class SceneChangeAnalyzer(
     }
 
     private companion object {
-        const val MAX_SAMPLES = 360
-        const val MIN_INTERVAL_MS = 2_000L
+        const val MAX_SAMPLES = 90
+        const val MIN_INTERVAL_MS = 4_000L
         const val HISTOGRAM_WIDTH = 48
         const val HISTOGRAM_HEIGHT = 27
         const val HISTOGRAM_BINS = 16
