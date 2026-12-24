@@ -1067,7 +1067,11 @@ private fun AnalystApp(activity: android.app.Activity) {
                         shortsCandidates = shortsCandidates,
                         onStartAnalysis = {
                             val source = selectedVideo
-                            val modelId = if (practiceSource && guide?.current != null) PRACTICE_MODEL else selectedModelId
+                            val modelId = when {
+                                practiceSource && guide?.current != null -> PRACTICE_MODEL
+                                !importedSubtitleUri.isNullOrBlank() -> "subtitle-import"
+                                else -> selectedModelId
+                            }
                             val duration = inspection?.durationMs
                             if (source != null && modelId != null && duration != null &&
                                 analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning) {
@@ -1079,7 +1083,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                                 val initial = AnalysisJobSnapshot(
                                     status = "running", sourceUri = source.toString(),
                                     sourceName = selectedName, durationMs = duration,
-                                    modelId = modelId, stage = "Starting analysis", progress = 0f
+                                    modelId = modelId, subtitleUri = importedSubtitleUri, stage = "Starting analysis", progress = 0f
                                 )
                                 runCatching {
                                     AnalysisForegroundService.start(context, initial)
