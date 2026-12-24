@@ -14,7 +14,7 @@ class AnalysisCancellation {
     fun request() {
         if (isRequested) return
         isRequested = true
-        nativeAbort?.invoke()
+        runCatching { nativeAbort?.invoke() }
     }
 
     // Synchronize installation/removal with request() so native memory
@@ -23,7 +23,7 @@ class AnalysisCancellation {
     fun attachNativeAbort(abort: () -> Unit) {
         kotlin.check(nativeAbort == null) { "An abort callback is already registered." }
         nativeAbort = abort
-        if (isRequested) abort()
+        if (isRequested) runCatching { abort() }
     }
 
     @Synchronized

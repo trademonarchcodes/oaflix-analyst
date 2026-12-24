@@ -30,7 +30,10 @@ data class SceneAnalysisResult(
  * Frames are analysed in memory only and are never persisted to disk.
  * This is deliberately not described as violence/smoking/object recognition.
  */
-class SceneChangeAnalyzer(private val context: Context) {
+class SceneChangeAnalyzer(
+    private val context: Context,
+    private val cancellation: AnalysisCancellation = AnalysisCancellation()
+) {
     suspend fun analyse(
         source: Uri,
         durationMs: Long,
@@ -47,10 +50,13 @@ class SceneChangeAnalyzer(private val context: Context) {
             var timestampMs = 0L
             while (timestampMs < durationMs && sampled < MAX_SAMPLES) {
                 currentCoroutineContext().ensureActive()
+                cancellation.check()
                 val frame = retriever.getFrameAtTime(
                     timestampMs * 1_000L,
                     MediaMetadataRetriever.OPTION_CLOSEST
                 )
+                currentCoroutineContext().ensureActive()
+                cancellation.check()
                 if (frame != null) {
                     try {
                         val histogram = grayscaleHistogram(frame)
@@ -68,6 +74,7 @@ class SceneChangeAnalyzer(private val context: Context) {
                         if (!frame.isRecycled) frame.recycle()
                     }
                 }
+                cancellation.check()
                 sampled++
                 onProgress((timestampMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f))
                 timestampMs += intervalMs
@@ -112,8 +119,8 @@ class SceneChangeAnalyzer(private val context: Context) {
     }
 
     private companion object {
-        const val MAX_SAMPLES = 360
-        const val MIN_INTERVAL_MS = 2_000L
+        const val MAX_SAMPLES = 90
+        const val MIN_INTERVAL_MS = 4_000L
         const val HISTOGRAM_WIDTH = 48
         const val HISTOGRAM_HEIGHT = 27
         const val HISTOGRAM_BINS = 16

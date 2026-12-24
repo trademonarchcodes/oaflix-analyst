@@ -32,10 +32,12 @@ object AudioToWavConverter {
         context: Context,
         sourceUri: Uri,
         job: AnalysisWorkspace.WorkspaceJob,
-        onProgress: (Float) -> Unit = {}
+        onProgress: (Float) -> Unit = {},
+        cancellation: AnalysisCancellation = AnalysisCancellation()
     ): File {
         val coroutine = currentCoroutineContext()
         coroutine.ensureActive()
+        cancellation.check()
         val directory = job.temporaryDirectory.canonicalFile
         val expectedRoot = File(context.cacheDir, "oaflix-analyst-work").canonicalFile
         if (!directory.isDirectory || directory.parentFile != expectedRoot ||
@@ -54,6 +56,8 @@ object AudioToWavConverter {
             var selectedTrack = -1
             var sourceFormat: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
+                coroutine.ensureActive()
+                cancellation.check()
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("audio/")) {
@@ -85,6 +89,7 @@ object AudioToWavConverter {
 
             while (!outputEnded) {
                 coroutine.ensureActive()
+                cancellation.check()
                 if (!inputEnded) {
                     val inputIndex = decoder.dequeueInputBuffer(INPUT_TIMEOUT_US)
                     if (inputIndex >= 0) {
@@ -148,6 +153,7 @@ object AudioToWavConverter {
             }
 
             coroutine.ensureActive()
+            cancellation.check()
             val completedWriter = writer ?: throw IOException("No decoded audio was produced.")
             resampler?.finish()
             completedWriter.finish()

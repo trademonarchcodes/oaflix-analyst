@@ -26,8 +26,8 @@ class AnalysisRunner(context: Context, private val cancellation: AnalysisCancell
     private val workspace = AnalysisWorkspace(appContext)
     private val models = WhisperModelManager(appContext)
     private val recognizer = WhisperCppRecognizer(cancellation)
-    private val sceneAnalyzer = SceneChangeAnalyzer(appContext)
-    private val visualAnalyzer = VisualContentAnalyzer(appContext)
+    private val sceneAnalyzer = SceneChangeAnalyzer(appContext, cancellation)
+    private val visualAnalyzer = VisualContentAnalyzer(appContext, cancellation)
 
     suspend fun analyse(
         source: Uri,
@@ -75,9 +75,11 @@ class AnalysisRunner(context: Context, private val cancellation: AnalysisCancell
                 }
             } else {
                 onStage(AnalysisPhase.PREPARATION, "Preparing audio")
-                val wav = AudioToWavConverter.convert(appContext, source, job) { progress ->
-                    onProgress(progress.coerceIn(0f, 1f) * 0.25f)
-                }
+                val wav = AudioToWavConverter.convert(
+                    appContext, source, job,
+                    onProgress = { progress -> onProgress(progress.coerceIn(0f, 1f) * 0.25f) },
+                    cancellation = cancellation
+                )
                 coroutineContext.ensureActive()
                 onStage(AnalysisPhase.SPEECH, "Recognising speech offline")
                 recognizer.transcribe(wav, checkNotNull(model), null) { progress ->
