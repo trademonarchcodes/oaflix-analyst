@@ -30,8 +30,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 enum class VideoCompressionPreset(val label: String, val targetMegabytes: Int, val maxHeight: Int, val sourceBitrateFactor: Double) {
-    LIGHT("Light", 50, 1080, 0.65),
-    BALANCED("Balanced", 48, 720, 0.40),
+    LIGHT("Light", 43, 1080, 0.65),
+    BALANCED("Balanced", 42, 720, 0.40),
     STRONG("Strong", 35, 480, 0.25)
 }
 
