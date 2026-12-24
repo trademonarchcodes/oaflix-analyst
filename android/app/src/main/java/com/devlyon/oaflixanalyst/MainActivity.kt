@@ -827,6 +827,16 @@ private fun AnalystApp(activity: android.app.Activity) {
     // its result until account restoration completes instead of dropping it.
     var pendingVideoUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDurableGrant by rememberSaveable { mutableStateOf(false) }
+    var importedSubtitleUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var importedSubtitleName by rememberSaveable { mutableStateOf<String?>(null) }
+    val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            importedSubtitleUri = uri.toString()
+            importedSubtitleName = uri.lastPathSegment?.substringAfterLast('/') ?: "Subtitle file"
+            selectionMessage = "Subtitle file selected. Speech recognition model download can be skipped for this video."
+        }
+    }
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -1051,6 +1061,8 @@ private fun AnalystApp(activity: android.app.Activity) {
                         timing = analysisSnapshot?.timing,
                         error = analysisError,
                         hasTranscript = transcription != null,
+                        importedSubtitleName = importedSubtitleName,
+                        onChooseSubtitles = { subtitlePicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")) },
                         sceneAnalysis = sceneAnalysis,
                         shortsCandidates = shortsCandidates,
                         onStartAnalysis = {
@@ -1694,6 +1706,8 @@ private fun AnalysisScreen(
     timing: AnalysisTiming?,
     error: String?,
     hasTranscript: Boolean,
+    importedSubtitleName: String?,
+    onChooseSubtitles: () -> Unit,
     sceneAnalysis: SceneAnalysisResult?,
     shortsCandidates: List<ShortsCandidate>,
     onStartAnalysis: () -> Unit,
@@ -1732,6 +1746,21 @@ private fun AnalysisScreen(
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(17.dp)
     ) {
+        item {
+            Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("SPEECH INPUT", color = BlueBright, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, letterSpacing = 1.sp)
+                    Text(
+                        importedSubtitleName?.let { "Using subtitles: $it" } ?: "Have an SRT or VTT subtitle file?",
+                        color = White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp
+                    )
+                    Text("Import existing captions to skip audio transcription and model downloads. Video and subtitle timings are kept together.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                    OutlinedButton(onClick = onChooseSubtitles, enabled = !isRunning, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (importedSubtitleName == null) "Import SRT / VTT subtitles" else "Replace subtitle file")
+                    }
+                }
+            }
+        }
         if (guide?.session?.current != null) item {
             val current=guide.session.current
             Column(Modifier.fillMaxWidth().padding(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
