@@ -738,7 +738,9 @@ private fun AnalystApp(activity: android.app.Activity) {
                 restoredSourceUri = snapshot.sourceUri
                 selectedVideo = runCatching { Uri.parse(snapshot.sourceUri) }.getOrNull()
                 selectedName = snapshot.sourceName
-                if (snapshot.modelId.isNotBlank()) selectedModelId = snapshot.modelId
+                if (snapshot.modelId.isNotBlank() && snapshot.modelId != "subtitle-import") selectedModelId = snapshot.modelId
+                importedSubtitleUri = snapshot.subtitleUri
+                importedSubtitleName = snapshot.subtitleUri?.substringAfterLast('/')?.take(48)
                 inspection = null
                 inspectionError = null
             }
