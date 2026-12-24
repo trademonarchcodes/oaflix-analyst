@@ -5,6 +5,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LandscapeExportSpecTest {
+    @Test fun orientationTargetsAreExactAndOpposite() {
+        assertTrue(VideoOrientation.LANDSCAPE.width == 1280)
+        assertTrue(VideoOrientation.LANDSCAPE.height == 720)
+        assertTrue(VideoOrientation.PORTRAIT.width == 720)
+        assertTrue(VideoOrientation.PORTRAIT.height == 1280)
+        assertTrue(VideoOrientation.LANDSCAPE.width == VideoOrientation.PORTRAIT.height)
+        assertTrue(VideoOrientation.LANDSCAPE.height == VideoOrientation.PORTRAIT.width)
+    }
+
     @Test fun acceptsLandscapeAndCorrectRotation() {
         assertTrue(LandscapeExportSpec.hasExpectedSize(1280, 720, 0))
         assertTrue(LandscapeExportSpec.hasExpectedSize(720, 1280, 90))

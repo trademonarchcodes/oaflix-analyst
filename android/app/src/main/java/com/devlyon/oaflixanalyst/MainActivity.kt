@@ -484,6 +484,7 @@ private fun AnalystApp(activity: android.app.Activity) {
     var savedClipName by remember { mutableStateOf("") }
     // Share the busy lock with clip export, but keep the full-video status separate.
     var pendingLandscapeSource by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingPortraitTarget by rememberSaveable { mutableStateOf(false) }
     var landscapeProgress by remember { mutableFloatStateOf(0f) }
     var landscapeMessage by remember { mutableStateOf<String?>(null) }
     var landscapeError by remember { mutableStateOf<String?>(null) }
@@ -506,20 +507,21 @@ private fun AnalystApp(activity: android.app.Activity) {
             landscapeProgress = 0f
             landscapeError = null
             landscapeSavedUri = null
-            landscapeMessage = "Converting full video to 16:9…"
+            val targetOrientation = if (pendingPortraitTarget) VideoOrientation.PORTRAIT else VideoOrientation.LANDSCAPE
+            landscapeMessage = "Converting full video to ${targetOrientation.label}…"
             landscapeRunning = true
             clipExportJob = scope.launch {
                 var output: java.io.File? = null
                 var saved = false
                 try {
                     // No audio model or analysis is needed; this reads the selected video directly.
-                    output = clipExporter.exportLandscape(requestedSource) { landscapeProgress = it }
-                    landscapeMessage = "Saving and checking landscape MP4…"
-                    clipExporter.copyTo(output, destination, requireLandscape = true)
+                    output = clipExporter.exportConverted(requestedSource, targetOrientation, VideoFrameMode.FIT) { landscapeProgress = it }
+                    landscapeMessage = "Saving and checking ${targetOrientation.label} MP4…"
+                    clipExporter.copyTo(output, destination, requiredOrientation = targetOrientation)
                     output = null
                     landscapeSavedUri = destination
                     landscapeProgress = 1f
-                    landscapeMessage = "Saved and checked: 1280 × 720 landscape MP4."
+                    landscapeMessage = "Saved and checked: ${targetOrientation.width} × ${targetOrientation.height} ${targetOrientation.label} MP4. Original video unchanged."
                     saved = true
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     landscapeMessage = "Conversion cancelled. Your original video is unchanged."
@@ -1124,6 +1126,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                         },
                         onCancelCompression = { if (compressionRunning) clipExportJob?.cancel() },
                         onConvertLandscape = {
+                            pendingPortraitTarget = false
                             val source = selectedVideo
                             if (source != null && inspection != null && analysisSnapshot?.isBusy != true &&
                                 clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning && pendingLandscapeSource == null && pendingCompressionSource == null) {
@@ -1131,6 +1134,19 @@ private fun AnalystApp(activity: android.app.Activity) {
                                 val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_")
                                     .take(60).ifBlank { "OAFLIX-video" }
                                 runCatching { landscapeLauncher.launch(name + "-landscape-16x9.mp4") }.onFailure {
+                                    pendingLandscapeSource = null
+                                    landscapeError = "Android could not open the save dialog. Try again."
+                                }
+                            }
+                        },
+                        onConvertPortrait = {
+                            pendingPortraitTarget = true
+                            val source = selectedVideo
+                            if (source != null && inspection != null && analysisSnapshot?.isBusy != true &&
+                                clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning && pendingLandscapeSource == null && pendingCompressionSource == null) {
+                                pendingLandscapeSource = source.toString()
+                                val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "OAFLIX-video" }
+                                runCatching { landscapeLauncher.launch(name + "-portrait-9x16.mp4") }.onFailure {
                                     pendingLandscapeSource = null
                                     landscapeError = "Android could not open the save dialog. Try again."
                                 }
@@ -1649,7 +1665,7 @@ private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String,
             GuidanceTopics(listOf(
             Triple("Choose a video", "Select a local video from Home. Analyst works with a temporary copy or selected URI; the original stays untouched.", "HOME"),
             Triple("Offline models", "Download a speech model in Model Library, then select it for offline transcription.", "MODELS"),
-            Triple("Landscape conversion", "Select a portrait video and use Stretch to Landscape in Analysis. It saves a new 16:9 MP4 without cropping; proportions change.", "ANALYSIS"),
+            Triple("Video orientation converter", "Convert any selected video to 16:9 landscape or 9:16 portrait. Fit preserves the full frame; the original is unchanged.", "ANALYSIS"),
             Triple("Subtitle and scene analysis", "Start offline analysis once a video and installed model are ready. Progress and cancellation are available in Analysis.", "ANALYSIS"),
             Triple("Review & export", "Use Results to review and edit suggestions, switch tabs, save SRT/VTT subtitles and export clips. Nothing is published automatically.", "RESULTS")
         ), onOpenHelpFeature) }
@@ -1803,6 +1819,7 @@ private fun AnalysisScreen(
     onCompressVideo: () -> Unit,
     onCancelCompression: () -> Unit,
     onConvertLandscape: () -> Unit,
+    onConvertPortrait: () -> Unit,
     onCancelLandscape: () -> Unit,
     onOpenLandscape: () -> Unit,
     onRetryInspection: () -> Unit,
@@ -1968,15 +1985,15 @@ private fun AnalysisScreen(
                 Text("SELECT ANOTHER VIDEO")
             }
         }
-        if ((inspection != null && !inspection.isLandscape) || isConvertingLandscape || landscapeMessage != null || landscapeError != null) item {
+        if (inspection != null || isConvertingLandscape || landscapeMessage != null || landscapeError != null) item {
             Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(15.dp)).padding(15.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("LANDSCAPE CONVERSION", color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                Text("Stretch the entire video to 1280 × 720 (16:9). All edges remain visible, with no black bars. People and objects will look wider.",
+                Text("VIDEO ORIENTATION CONVERTER", color = BlueBright, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Convert the complete video between 16:9 landscape (1280 × 720) and 9:16 portrait (720 × 1280). Fit keeps the full picture visible with padding instead of stretching or cutting off edges.",
                     color = Muted, fontSize = 12.sp, lineHeight = 16.sp)
-                Text("Saves a separate MP4 on your device. No offline speech model or completed analysis required.",
+                Text("Creates a separate MP4, preserves audio and duration, and leaves your original untouched. No AI model or completed analysis required.",
                     color = Muted, fontSize = 11.sp)
-                GuidedFeature("landscape-export", "Convert without cropping", "Use this for portrait full-length uploads. It saves a separate 720p MP4; a speech model is not needed.", "Tap Stretch to Landscape, choose a destination and wait for a checked MP4.", landscapeSavedUri?.toString()) { guideModifier ->
+                GuidedFeature("orientation-export", "Convert video orientation", "Convert portrait videos to landscape or landscape videos to portrait. Fit preserves the entire picture; your source stays unchanged.", "Choose an output orientation, save the MP4 and wait for verification.", landscapeSavedUri?.toString()) { guideModifier ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isConvertingLandscape) {
                     LinearProgressIndicator(progress = { landscapeProgress }, modifier = Modifier.fillMaxWidth(), color = Blue, trackColor = Line)
@@ -1985,7 +2002,11 @@ private fun AnalysisScreen(
                 } else {
                     Button(onClick = onConvertLandscape, modifier = Modifier.fillMaxWidth().then(guideModifier),
                         enabled = hasVideo && inspection != null && !isRunning && !isExportingVideo) {
-                        Text("STRETCH TO LANDSCAPE 16:9", fontWeight = FontWeight.Bold)
+                        Text("CONVERT TO LANDSCAPE 16:9", fontWeight = FontWeight.Bold)
+                    }
+                    Button(onClick = onConvertPortrait, modifier = Modifier.fillMaxWidth(),
+                        enabled = hasVideo && inspection != null && !isRunning && !isExportingVideo) {
+                        Text("CONVERT TO PORTRAIT 9:16", fontWeight = FontWeight.Bold)
                     }
                     if (landscapeSavedUri != null) {
                         OutlinedButton(onClick = onOpenLandscape, modifier = Modifier.fillMaxWidth()) { Text("OPEN SAVED MP4") }
@@ -2376,8 +2397,8 @@ private fun ResultsScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = cropVertical, onCheckedChange = { onShortsChange(shortsStartText, shortsEndText, it) })
                             Column {
-                                Text("Portrait 9:16 crop", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                Text("Centre-crops to a vertical frame for Shorts.", color = Muted, fontSize = 10.sp)
+                                Text(if (cropVertical) "Portrait 9:16 output" else "Keep source orientation", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(if (cropVertical) "Centre-crops landscape or portrait footage to a vertical Short." else "Exports the clip in its original orientation; landscape clips are for regular video posts, not YouTube Shorts.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
                             }
                         }
                         Button(onClick = { onExportClip(customStart!!, customEnd!!, "OAFLIX-custom-short", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && customRangeValid && !isExportingClip && !clipExportBlocked) {

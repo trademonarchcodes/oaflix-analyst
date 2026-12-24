@@ -29,6 +29,13 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+enum class VideoOrientation(val width: Int, val height: Int, val label: String) {
+    LANDSCAPE(1280, 720, "16:9 landscape"),
+    PORTRAIT(720, 1280, "9:16 portrait")
+}
+
+enum class VideoFrameMode { FIT, CROP }
+
 enum class VideoCompressionPreset(val label: String, val targetMegabytes: Int, val maxHeight: Int, val sourceBitrateFactor: Double) {
     LIGHT("Light", 43, 1080, 0.65),
     BALANCED("Balanced", 42, 720, 0.40),
@@ -111,6 +118,33 @@ class VideoClipExporter(context: Context) {
         }
     }
 
+    /** Converts a complete video to portrait or landscape locally. FIT preserves every edge with padding; CROP fills the frame. */
+    suspend fun exportConverted(
+        source: Uri,
+        orientation: VideoOrientation,
+        frameMode: VideoFrameMode = VideoFrameMode.FIT,
+        onProgress: (Float) -> Unit = {}
+    ): File {
+        val sourceInfo = withContext(Dispatchers.IO) { inspectTracks { it.setDataSource(appContext, source, null) } }
+        var output: File? = null
+        try {
+            val rendered = render(source, null, null, false, false, onProgress,
+                orientation = orientation, frameMode = frameMode)
+            output = rendered
+            withContext(Dispatchers.IO) {
+                val info = verifyVideo(requiredOrientation = orientation) { it.setDataSource(rendered.absolutePath) }
+                if (sourceInfo.hasAudio && !info.hasAudio)
+                    throw IOException("The converted video lost the original audio track.")
+                if (!LandscapeExportSpec.retainsMedia(sourceInfo.durationUs, sourceInfo.hasAudio, info.durationUs, info.hasAudio))
+                    throw IOException("The converted video duration does not match the original.")
+            }
+            return rendered
+        } catch (failure: Throwable) {
+            output?.delete()
+            throw failure
+        }
+    }
+
     /** Full-length 16:9 export. No time clipping, edge cropping or speech-model dependency. */
     suspend fun exportLandscape(source: Uri, onProgress: (Float) -> Unit = {}): File {
         val sourceInfo = withContext(Dispatchers.IO) {
@@ -143,7 +177,9 @@ class VideoClipExporter(context: Context) {
         stretchLandscape: Boolean,
         onProgress: (Float) -> Unit,
         videoBitrate: Int? = null,
-        maxHeight: Int? = null
+        maxHeight: Int? = null,
+        orientation: VideoOrientation? = null,
+        frameMode: VideoFrameMode = VideoFrameMode.FIT
     ): File = withContext(Dispatchers.Main.immediate) {
         val outputDir = appContext.cacheDir.resolve("clip-exports").apply { mkdirs() }
         val output = outputDir.resolve("oaflix-clip-${UUID.randomUUID()}.mp4")
@@ -159,7 +195,14 @@ class VideoClipExporter(context: Context) {
                     emptyList(),
                     // Render the requested layout instead of relying on compressed-sample trimming.
                     // 720p is widely supported by Android's hardware encoders and players.
-                    if (stretchLandscape) listOf(
+                    if (orientation != null) listOf(
+                        Presentation.createForWidthAndHeight(
+                            orientation.width,
+                            orientation.height,
+                            if (frameMode == VideoFrameMode.CROP) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                            else Presentation.LAYOUT_SCALE_TO_FIT
+                        )
+                    ) else if (stretchLandscape) listOf(
                         Presentation.createForWidthAndHeight(
                             LandscapeExportSpec.WIDTH,
                             LandscapeExportSpec.HEIGHT,
@@ -253,7 +296,7 @@ class VideoClipExporter(context: Context) {
     }
 
     // Inspect the actual MP4 container and a readable video sample, not just its filename.
-    private fun verifyVideo(requireLandscape: Boolean = false, open: (MediaExtractor) -> Unit): TrackInfo {
+    private fun verifyVideo(requireLandscape: Boolean = false, requiredOrientation: VideoOrientation? = null, open: (MediaExtractor) -> Unit): TrackInfo {
         val extractor = MediaExtractor()
         try {
             open(extractor)
@@ -263,12 +306,16 @@ class VideoClipExporter(context: Context) {
             val format = extractor.getTrackFormat(videoTrack)
             if (!format.containsKey(MediaFormat.KEY_DURATION) || format.getLong(MediaFormat.KEY_DURATION) <= 0L)
                 throw IOException("The exported video has no valid duration.")
-            if (requireLandscape) {
+            if (requireLandscape || requiredOrientation != null) {
                 val width = format.getInteger(MediaFormat.KEY_WIDTH)
                 val height = format.getInteger(MediaFormat.KEY_HEIGHT)
                 val rotation = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
-                if (!LandscapeExportSpec.hasExpectedSize(width, height, rotation))
-                    throw IOException("The export did not produce the expected 1280 × 720 landscape video.")
+                val expectedWidth = requiredOrientation?.width ?: LandscapeExportSpec.WIDTH
+                val expectedHeight = requiredOrientation?.height ?: LandscapeExportSpec.HEIGHT
+                val actualWidth = if (rotation % 180 == 90) height else width
+                val actualHeight = if (rotation % 180 == 90) width else height
+                if (actualWidth != expectedWidth || actualHeight != expectedHeight)
+                    throw IOException("The export did not produce the expected ${expectedWidth} × ${expectedHeight} ${requiredOrientation?.label ?: "landscape"} video.")
             }
             val hasAudio = (0 until extractor.trackCount).any { index ->
                 extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
@@ -281,10 +328,10 @@ class VideoClipExporter(context: Context) {
         }
     }
 
-    suspend fun copyTo(file: File, destination: Uri, requireLandscape: Boolean = false) = withContext(Dispatchers.IO) {
+    suspend fun copyTo(file: File, destination: Uri, requireLandscape: Boolean = false, requiredOrientation: VideoOrientation? = null) = withContext(Dispatchers.IO) {
         try {
             if (!file.isFile || file.length() <= 0L) throw IOException("The export is empty. Please export again.")
-            val expected = verifyVideo(requireLandscape) { it.setDataSource(file.absolutePath) }
+            val expected = verifyVideo(requireLandscape, requiredOrientation) { it.setDataSource(file.absolutePath) }
             val resolver = appContext.contentResolver
             // Explicitly truncate any previous content, and close the output before reopening it.
             val output = try {
@@ -311,7 +358,7 @@ class VideoClipExporter(context: Context) {
                 if (descriptor.length >= 0L && descriptor.length != copied)
                     throw IOException("The stored clip does not match the completed export.")
             }
-            val saved = verifyVideo(requireLandscape) { it.setDataSource(appContext, destination, null) }
+            val saved = verifyVideo(requireLandscape, requiredOrientation) { it.setDataSource(appContext, destination, null) }
             if (requireLandscape && (saved.hasAudio != expected.hasAudio ||
                     saved.durationUs != expected.durationUs))
                 throw IOException("The saved video does not match the completed export.")
