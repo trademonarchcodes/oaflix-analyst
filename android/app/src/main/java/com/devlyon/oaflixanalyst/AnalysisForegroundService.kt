@@ -534,7 +534,10 @@ class AnalysisForegroundService : Service() {
             } ?: AnalysisTiming.start(now)
             val restored = ActiveAnalysis(saved.copy(
                 status = "running",
-                stage = "Resuming offline analysis…",
+                // This recovery safely restarts the pipeline from its beginning;
+                // never display the old run's percentage as live progress.
+                progress = 0f,
+                stage = "Restarting offline analysis…",
                 timing = resumedTiming
             ))
             terminalFallback = null
