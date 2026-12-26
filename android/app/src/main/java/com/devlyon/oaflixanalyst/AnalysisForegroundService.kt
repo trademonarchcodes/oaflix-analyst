@@ -545,20 +545,54 @@ class AnalysisForegroundService : Service() {
 
         fun recoverInterruptedWork(context: Context) = synchronized(stateLock) {
             if (activeRun != null) return@synchronized
-            // Only touch Analyst-owned temporary files when no live job can
-            // possibly be using them, e.g. after Android kills the process.
-            runCatching { AnalysisWorkspace(context).recoverAbandonedWork() }
             terminalFallback?.let {
                 runCatching { AnalysisJobStore.save(context, it) }
                 return@synchronized
             }
-            val saved = AnalysisJobStore.load(context)
-            if (saved != null && AnalysisRunPolicy.restoreAfterInterruption(saved.status) != saved.status) {
+            val saved = AnalysisJobStore.load(context) ?: run {
+                runCatching { AnalysisWorkspace(context).recoverAbandonedWork() }
+                return@synchronized
+            }
+
+            // If the Activity starts before Android delivers a sticky-service
+            // restart, take ownership of the persisted job here and explicitly
+            // restart the foreground service. Re-running the local pipeline from
+            // the beginning is safer than showing stale progress as if it resumed
+            // at an arbitrary codec/model checkpoint.
+            if (saved.status == "running" && saved.sourceUri.isNotBlank()) {
+                val run = restoreActiveRun(context, saved.operationId)
+                if (run != null) {
+                    val intent = Intent(context, AnalysisForegroundService::class.java)
+                        .setAction(ACTION_START)
+                        .putExtra(EXTRA_OPERATION_ID, run.snapshot.operationId)
+                    try {
+                        if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+                        else context.startService(intent)
+                        return@synchronized
+                    } catch (failure: Exception) {
+                        val failed = run.snapshot.copy(
+                            status = "failed",
+                            stage = "Analysis could not restart",
+                            error = failure.message ?: "Android did not allow background analysis to restart.",
+                            timing = run.snapshot.timing?.finish(SystemClock.elapsedRealtime(), succeeded = false)
+                        )
+                        runCatching { AnalysisJobStore.save(context, failed) }
+                        terminalFallback = failed
+                        activeRun = null
+                        runCatching { AnalysisWorkspace(context).recoverAbandonedWork() }
+                        return@synchronized
+                    }
+                }
+            }
+
+            if (saved.status == "cancelling" ||
+                AnalysisRunPolicy.restoreAfterInterruption(saved.status) != saved.status) {
                 val recovered = cancelledSnapshot(saved, "Previous analysis was interrupted. Ready to restart.")
                     .copy(timing = saved.timing?.interrupted())
                 terminalFallback = recovered
                 runCatching { AnalysisJobStore.save(context, recovered) }
             }
+            runCatching { AnalysisWorkspace(context).recoverAbandonedWork() }
         }
 
         fun currentSnapshot(context: Context): AnalysisJobSnapshot? = synchronized(stateLock) {
