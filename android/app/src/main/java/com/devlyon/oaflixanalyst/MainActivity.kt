@@ -804,6 +804,7 @@ private fun AnalystApp(activity: android.app.Activity) {
     // Subtitle selection is declared before restoration reads the saved job snapshot.
     var importedSubtitleUri by rememberSaveable { mutableStateOf<String?>(null) }
     var importedSubtitleName by rememberSaveable { mutableStateOf<String?>(null) }
+    var importIntoResults by remember { mutableStateOf(false) }
 
     // Restore the project once. Subsequent service polling must never overwrite editor changes.
     LaunchedEffect(context, authSession?.email) {
@@ -914,7 +915,21 @@ private fun AnalystApp(activity: android.app.Activity) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             importedSubtitleUri = uri.toString()
             importedSubtitleName = uri.lastPathSegment?.substringAfterLast('/') ?: "Subtitle file"
-            selectionMessage = "Subtitle file selected. Speech recognition model download can be skipped for this video."
+            if (importIntoResults) {
+                importIntoResults = false
+                runCatching {
+                    val imported = ImportedSubtitleReader.read(context, uri, inspection?.durationMs ?: 0L)
+                    transcription = imported
+                    captionDrafts = imported.segments.map { AnalystCaptionDraft.from(it) }
+                    undoEdits = emptyList()
+                    redoEdits = emptyList()
+                    editSaveStatus = "Imported \${imported.segments.size} subtitle cues. Review and save your edits."
+                    resultTab = "Subtitles"
+                    screen = Screen.RESULTS
+                }.onFailure { modelError = it.message ?: "The subtitle file could not be imported." }
+            } else {
+                selectionMessage = "Subtitle file selected. Speech recognition model download can be skipped for this video."
+            }
         }
     }
     val videoPicker = rememberLauncherForActivityResult(
@@ -1339,6 +1354,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                         onRedo = { navigateEditHistory(true) },
                         onSave = { persistEdits(explicit = true) },
                         onChooseVideo = { chooseVideo() },
+                        onImportSubtitles = { importIntoResults = true; subtitlePicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")) },
                         onExportSrt = {
                             if (captionDrafts.any { it.text.isNotBlank() && it.validSegment() == null }) editSaveStatus = "Fix invalid caption timestamps before exporting."
                             else if (editedSegments.isEmpty()) editSaveStatus = "There are no non-empty captions to export."
@@ -2175,6 +2191,7 @@ private fun ResultsScreen(
     onRedo: () -> Unit,
     onSave: () -> Unit,
     onChooseVideo: () -> Unit,
+    onImportSubtitles: () -> Unit,
     onExportSrt: () -> Unit,
     onExportVtt: () -> Unit
 ) {
@@ -2284,20 +2301,23 @@ private fun ResultsScreen(
 
                     ResultCard("CONTENT ADVISORY REVIEW", "AI suggestions are not a certified age rating. Check the complete video and correct every advisory before publishing.")
                 }
-                "Subtitles" -> if (transcription == null) {
-                    ResultCard("SUBTITLE TRACK", "Run offline speech analysis to generate timestamped subtitles.")
-                } else {
+                "Subtitles" -> {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ResultCard("SUBTITLE TRACK", if(transcription.modelId==PRACTICE_MODEL) "Manual practice caption template — edit it before export. No speech recognition was used." else "${transcription.segments.size} caption segments • ${transcription.modelId} • ${transcription.detectedLanguage ?: "Language auto-detected"}")
-                        editedSegments.take(80).forEach { segment ->
-                            Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(12.dp)) {
-                                Text("${formatSubtitleTime(segment.startMs)} – ${formatSubtitleTime(segment.endMs)}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text(segment.text, color = White, fontSize = 12.sp)
-                            }
+                        ResultCard("SUBTITLE TRACK", if (transcription == null) "Upload an existing SRT or WebVTT file, or run offline speech analysis to create subtitles." else "${transcription.segments.size} caption segments • ${transcription.modelId} • ${transcription.detectedLanguage ?: "Imported or language auto-detected"}")
+                        Button(onClick = onImportSubtitles, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (transcription == null) "UPLOAD SRT / VTT SUBTITLES" else "REPLACE SUBTITLE FILE")
                         }
-                        if (editedSegments.size > 80) Text("Showing first 80 captions. All valid captions are included in exports.", color = Muted, fontSize = 10.sp)
-                        Button(onClick = onExportSrt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT SRT") }
-                        OutlinedButton(onClick = onExportVtt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT WEBVTT", color = BlueBright) }
+                        if (transcription != null) {
+                            editedSegments.take(80).forEach { segment ->
+                                Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(12.dp)) {
+                                    Text("\${formatSubtitleTime(segment.startMs)} – \${formatSubtitleTime(segment.endMs)}", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(segment.text, color = White, fontSize = 12.sp)
+                                }
+                            }
+                            if (editedSegments.size > 80) Text("Showing first 80 captions. All valid captions are included in exports.", color = Muted, fontSize = 10.sp)
+                            Button(onClick = onExportSrt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT SRT") }
+                            OutlinedButton(onClick = onExportVtt, modifier = Modifier.fillMaxWidth()) { Text("EXPORT WEBVTT", color = BlueBright) }
+                        }
                     }
                 }
                 "Scenes" -> if (sceneAnalysis == null) {
