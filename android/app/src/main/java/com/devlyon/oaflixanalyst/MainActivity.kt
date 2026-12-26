@@ -2303,7 +2303,7 @@ private fun ResultsScreen(
                 }
                 "Subtitles" -> {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ResultCard("SUBTITLE TRACK", if (transcription == null) "Upload an existing SRT or WebVTT file, or run offline speech analysis to create subtitles." else "\${transcription.segments.size} caption segments • \${transcription.modelId} • \${transcription.detectedLanguage ?: "Imported or language auto-detected"}")
+                        ResultCard("SUBTITLE TRACK", if (transcription == null) "Upload an existing SRT or WebVTT file, or run offline speech analysis to create subtitles." else "${transcription.segments.size} caption segments • ${transcription.modelId} • ${transcription.detectedLanguage ?: "Imported or language auto-detected"}")
                         Button(onClick = onImportSubtitles, modifier = Modifier.fillMaxWidth()) {
                             Text(if (transcription == null) "UPLOAD SRT / VTT SUBTITLES" else "REPLACE SUBTITLE FILE")
                         }
