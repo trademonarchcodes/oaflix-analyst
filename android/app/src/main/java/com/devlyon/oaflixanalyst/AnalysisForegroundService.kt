@@ -235,9 +235,12 @@ class AnalysisForegroundService : Service() {
                 if (id != null) cancel(this, id)
                 if (serviceRun == null) stopSelfResult(startId)
             }
-            ACTION_START -> {
-                val id = intent.getStringExtra(EXTRA_OPERATION_ID)
-                val run = synchronized(stateLock) { activeRun?.takeIf { it.snapshot.operationId == id } }
+            ACTION_START, null -> {
+                val id = intent?.getStringExtra(EXTRA_OPERATION_ID)
+                val run = synchronized(stateLock) {
+                    activeRun?.takeIf { id == null || it.snapshot.operationId == id }
+                        ?: restoreActiveRun(this@AnalysisForegroundService, id)
+                }
                 if (serviceRun != null) return START_NOT_STICKY
                 if (run == null) {
                     // A queued command may outlive its process. Satisfy Android's
@@ -285,9 +288,11 @@ class AnalysisForegroundService : Service() {
                         } catch (error: LinkageError) {
                             failure = error.message ?: "The offline analysis engine could not be loaded."
                         } finally {
-                            // AnalysisRunner has already closed its codec/model and
-                            // cleaned its workspace before this terminal publication.
-                            finishRun(run, result, failure)
+                            // If Android is tearing down this service, leave the durable
+                            // running snapshot intact. START_STICKY will rehydrate it and
+                            // restart the local analysis pipeline in the recreated service.
+                            // Normal completion/cancellation still publishes terminal state.
+                            if (!serviceBeingDestroyed) finishRun(run, result, failure)
                         }
                     }
                 } catch (error: Exception) {
@@ -295,8 +300,12 @@ class AnalysisForegroundService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY
+        // Android may recreate a killed process while this foreground operation is active.
+        // The persisted job snapshot is used to restart the local pipeline.
+        return START_STICKY
     }
+
+    @Volatile private var serviceBeingDestroyed = false
 
     private fun publishProgress(
         run: ActiveAnalysis,
@@ -452,9 +461,11 @@ class AnalysisForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        serviceRun?.let { run ->
-            cancel(this, run.snapshot.operationId)
-        }
+        // Do not convert an OS service teardown into a user cancellation.
+        // The durable snapshot remains resumable when Android restarts this
+        // START_STICKY foreground service.
+        serviceBeingDestroyed = true
+        serviceRun?.checkpointJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -492,6 +503,45 @@ class AnalysisForegroundService : Service() {
             status = "cancelled", stage = stage, progress = 0f, error = null, transcription = null,
             scenes = null, shorts = emptyList(), visualLabels = emptyList(), story = null
         )
+
+        private fun restoreActiveRun(context: Context, expectedId: String?): ActiveAnalysis? {
+            val saved = AnalysisJobStore.load(context) ?: return null
+            if (expectedId != null && saved.operationId != expectedId) return null
+            if (saved.status == "cancelling") {
+                val stopped = cancelledSnapshot(saved, "Analysis stopped while Android was restarting it.")
+                    .copy(timing = saved.timing?.interrupted())
+                terminalFallback = stopped
+                runCatching { AnalysisJobStore.save(context, stopped) }
+                return null
+            }
+            if (saved.status != "running" || saved.sourceUri.isBlank()) return null
+
+            // Rebase monotonic timestamps so time spent dead is not counted,
+            // while previously completed work and elapsed stage time are retained.
+            val now = SystemClock.elapsedRealtime()
+            val resumedTiming = saved.timing?.let { previous ->
+                val elapsedBeforeStop = previous.totalElapsedMs(previous.checkpointAtMs)
+                val phase = previous.activePhase
+                val phaseElapsed = phase?.let {
+                    previous.phaseElapsedMs(it, previous.checkpointAtMs) ?: 0L
+                } ?: 0L
+                previous.copy(
+                    startedAtMs = (now - elapsedBeforeStop).coerceAtLeast(0L),
+                    checkpointAtMs = now,
+                    phaseStartedAtMs = phase?.let { (now - phaseElapsed).coerceAtLeast(0L) },
+                    finishedAtMs = null
+                )
+            } ?: AnalysisTiming.start(now)
+            val restored = ActiveAnalysis(saved.copy(
+                status = "running",
+                stage = "Resuming offline analysis…",
+                timing = resumedTiming
+            ))
+            terminalFallback = null
+            activeRun = restored
+            runCatching { AnalysisJobStore.save(context, restored.snapshot) }
+            return restored
+        }
 
         fun recoverInterruptedWork(context: Context) = synchronized(stateLock) {
             if (activeRun != null) return@synchronized
