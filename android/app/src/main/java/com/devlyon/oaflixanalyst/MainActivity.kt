@@ -146,12 +146,12 @@ private object AnalystAuth {
         val (membershipStatus, membershipRaw) = request(path, token = access)
         val memberships = runCatching { JSONArray(membershipRaw) }.getOrNull()
         if (membershipStatus !in 200..299 || memberships == null || memberships.length() == 0) {
-            throw IOException("This account does not have an OAFLIX Studio creator or administrator membership.")
+            throw IOException("This account does not have an MANIFEST Studio creator or administrator membership.")
         }
         val membership = memberships.getJSONObject(0)
         val role = membership.optString("role")
-        if (membership.optString("status") != "active") throw IOException("Your OAFLIX Studio membership is suspended. Contact an administrator.")
-        if (role !in setOf("creator", "super_admin")) throw IOException("OAFLIX Analyst access is limited to active creators and super administrators.")
+        if (membership.optString("status") != "active") throw IOException("Your MANIFEST Studio membership is suspended. Contact an administrator.")
+        if (role !in setOf("creator", "super_admin")) throw IOException("Manifest Ai access is limited to active creators and super administrators.")
         return AnalystAuthSession(access, refresh, user.optString("email", fallbackEmail), role)
     }
 }
@@ -328,7 +328,7 @@ private fun AnalystApp(activity: android.app.Activity) {
     var analysisProgress by remember { mutableFloatStateOf(0f) }
     var analysisStage by remember { mutableStateOf("Ready") }
     var analysisError by remember { mutableStateOf<String?>(null) }
-    val practiceSource = selectedVideo?.scheme=="file" && selectedVideo?.path == java.io.File(context.filesDir,"practice/OAFLIX-Practice.mp4").path
+    val practiceSource = selectedVideo?.scheme=="file" && selectedVideo?.path == java.io.File(context.filesDir,"practice/MANIFEST-Practice.mp4").path
     val step = if (firstRunBlocksApp) null else rawGuideStep
     val practiceResultsReady = practiceSource && inspection != null &&
         analysisSnapshot?.sourceUri == selectedVideo.toString() && analysisSnapshot?.modelId == PRACTICE_MODEL &&
@@ -690,7 +690,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                 authPrefs.edit().putString("access", session.accessToken).putString("refresh", session.refreshToken).putString("email", session.email).apply()
             }.onFailure {
                 authPrefs.edit().clear().apply()
-                authMessage = "Please sign in with your OAFLIX creator or administrator account."
+                authMessage = "Please sign in with your MANIFEST creator or administrator account."
             }
         }
         authChecking = false
@@ -705,13 +705,13 @@ private fun AnalystApp(activity: android.app.Activity) {
                     if (info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE && info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)) {
                         analystUpdateVersion = "Google Play build " + info.availableVersionCode()
                         analystUpdateMandatory = info.updatePriority() >= 4
-                        analystUpdateMessage = if (analystUpdateMandatory) "A critical OAFLIX Analyst update is available from Google Play." else "A new OAFLIX Analyst update is available from Google Play."
+                        analystUpdateMessage = if (analystUpdateMandatory) "A critical Manifest Ai update is available from Google Play." else "A new Manifest Ai update is available from Google Play."
                     } else if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
                         (context as? Activity)?.let { playUpdateManager.startUpdateFlowForResult(info, AppUpdateType.IMMEDIATE, it, 8412) }
                     } else {
                         analystUpdateVersion = null
                         analystUpdateMandatory = false
-                        analystUpdateMessage = "OAFLIX Analyst is up to date on Google Play."
+                        analystUpdateMessage = "Manifest Ai is up to date on Google Play."
                     }
                     updateCheckRunning = false
                 }
@@ -746,13 +746,13 @@ private fun AnalystApp(activity: android.app.Activity) {
                 analystUpdateVersion = null
                 analystUpdateUrl = null
                 analystUpdateMandatory = false
-                analystUpdateMessage = "OAFLIX Analyst is up to date."
+                analystUpdateMessage = "Manifest Ai is up to date."
             } else if (parsed.scheme == "https" && parsed.host == "github.com" && parsed.path.orEmpty().contains("/releases/download/")) {
                 analystUpdateVersion = version
                 analystUpdateUrl = apkUrl
                 val forcedByDeferrals = AnalystUpdateDeferralPolicy.requiresMandatoryUpdate(deferCount, lastDeferredVersion, version)
                 analystUpdateMandatory = manifest.optBoolean("mandatory", false) || forcedByDeferrals
-                analystUpdateMessage = if (analystUpdateMandatory) "This update is required after repeated postponements or because it was marked mandatory. Download and install it to continue using OAFLIX Analyst." else "A new version is available. You can update now or choose NOT NOW."
+                analystUpdateMessage = if (analystUpdateMandatory) "This update is required after repeated postponements or because it was marked mandatory. Download and install it to continue using Manifest Ai." else "A new version is available. You can update now or choose NOT NOW."
             } else {
                 analystUpdateMessage = "The update manifest did not contain a trusted APK link."
             }
@@ -1000,7 +1000,7 @@ private fun AnalystApp(activity: android.app.Activity) {
         }
         runCatching {
             val dir = java.io.File(context.filesDir, "practice").apply { mkdirs() }
-            val file = java.io.File(dir, "OAFLIX-Practice.mp4")
+            val file = java.io.File(dir, "MANIFEST-Practice.mp4")
             context.assets.open("oaflix-practice.mp4").use { input -> file.outputStream().use { output -> input.copyTo(output) } }
             pendingDurableGrant = true // The file is in this app's own storage.
             pendingVideoUri = Uri.fromFile(file).toString()
@@ -1041,7 +1041,7 @@ private fun AnalystApp(activity: android.app.Activity) {
             Box(Modifier.fillMaxSize().background(Night), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     CircularProgressIndicator(color = BlueBright)
-                    Text("VERIFYING OAFLIX ACCOUNT", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("VERIFYING MANIFEST ACCOUNT", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         } else if (authSession == null) {
@@ -1098,7 +1098,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                         onOpenAnalysis = { screen = Screen.ANALYSIS },
                         onOpenResults = { screen = Screen.RESULTS; resultTab = "Overview" },
                         onGenerateMetadata = {
-                            val session = authSession ?: throw IllegalStateException("Sign in to OAFLIX Analyst first.")
+                            val session = authSession ?: throw IllegalStateException("Sign in to Manifest Ai first.")
                             val transcript = transcription ?: throw IllegalStateException("Analyse the selected Short first so Analyst can use its transcript.")
                             OpenRouterStoryClient.generateShortsMetadata(session.accessToken, transcript, visualLabels, selectedName)
                         }
@@ -1132,7 +1132,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                                 pendingCompressionDurationMs = duration
                                 pendingCompressionPreset = compressionPreset
                                 val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_")
-                                    .take(60).ifBlank { "OAFLIX-video" }
+                                    .take(60).ifBlank { "MANIFEST-video" }
                                 runCatching { compressionLauncher.launch(name + "-compressed.mp4") }.onFailure {
                                     pendingCompressionSource = null
                                     compressionError = "Android could not open the save dialog. Try again."
@@ -1147,7 +1147,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                                 clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning && pendingLandscapeSource == null && pendingCompressionSource == null) {
                                 pendingLandscapeSource = source.toString()
                                 val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_")
-                                    .take(60).ifBlank { "OAFLIX-video" }
+                                    .take(60).ifBlank { "MANIFEST-video" }
                                 runCatching { landscapeLauncher.launch(name + "-landscape-16x9.mp4") }.onFailure {
                                     pendingLandscapeSource = null
                                     landscapeError = "Android could not open the save dialog. Try again."
@@ -1160,7 +1160,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                             if (source != null && inspection != null && analysisSnapshot?.isBusy != true &&
                                 clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning && pendingLandscapeSource == null && pendingCompressionSource == null) {
                                 pendingLandscapeSource = source.toString()
-                                val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "OAFLIX-video" }
+                                val name = selectedName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "MANIFEST-video" }
                                 runCatching { landscapeLauncher.launch(name + "-portrait-9x16.mp4") }.onFailure {
                                     pendingLandscapeSource = null
                                     landscapeError = "Android could not open the save dialog. Try again."
@@ -1265,7 +1265,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                         isExportingClip = clipExportJob?.isActive == true && !landscapeRunning,
                         clipExportBlocked = analysisSnapshot?.isBusy == true || landscapeRunning,
                         onExportClip = { start, end, name, vertical ->
-                            val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "OAFLIX-clip" } + ".mp4"
+                            val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "MANIFEST-clip" } + ".mp4"
                             if (analysisSnapshot?.isBusy != true && clipExportJob?.isActive != true && !landscapeRunning && !compressionRunning) {
                                 pendingClip = ClipExportRequest(start, end, safeName, vertical)
                                 clipExportLauncher.launch(safeName)
@@ -1390,12 +1390,12 @@ private fun AnalystApp(activity: android.app.Activity) {
                                 analystUpdateProgress = 0f
                                 analystUpdateReadyUri = null
                                 val request = android.app.DownloadManager.Request(Uri.parse(url))
-                                    .setTitle("OAFLIX Analyst update")
+                                    .setTitle("Manifest Ai update")
                                     .setDescription("Downloading version " + (analystUpdateVersion ?: "latest"))
                                     .setMimeType("application/vnd.android.package-archive")
                                     .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                                     .setAllowedOverMetered(true).setAllowedOverRoaming(false)
-                                    .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "OAFLIX-Analyst-update.apk")
+                                    .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "MANIFEST-Analyst-update.apk")
                                 val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
                                 analystUpdateDownloadId = manager.enqueue(request)
                                 analystUpdateMessage = "Downloading update…"
@@ -1512,7 +1512,7 @@ private fun AnalystApp(activity: android.app.Activity) {
         if (analystUpdateVersion != null) {
             AlertDialog(
                 onDismissRequest = { if (!analystUpdateMandatory && analystUpdateDownloadId == null) deferAnalystUpdate() },
-                title = { Text(if (analystUpdateMandatory) "OAFLIX Analyst update required" else "OAFLIX Analyst update available", fontWeight = FontWeight.ExtraBold) },
+                title = { Text(if (analystUpdateMandatory) "Manifest Ai update required" else "Manifest Ai update available", fontWeight = FontWeight.ExtraBold) },
                 text = { Text(analystUpdateMessage + "\n\nInstalled version: ${BuildConfig.VERSION_NAME}\nAvailable version: $analystUpdateVersion", color = Muted, lineHeight = 20.sp) },
                 confirmButton = {
                     TextButton(onClick = {
@@ -1528,7 +1528,7 @@ private fun AnalystApp(activity: android.app.Activity) {
                         if (readyUri != null) {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
                                 context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}" )).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                analystUpdateMessage = "Allow OAFLIX Analyst to install updates, return here, then tap INSTALL again."
+                                analystUpdateMessage = "Allow Manifest Ai to install updates, return here, then tap INSTALL again."
                             } else {
                                 context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(readyUri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
                             }
@@ -1536,12 +1536,12 @@ private fun AnalystApp(activity: android.app.Activity) {
                             val url = analystUpdateUrl
                             if (!url.isNullOrBlank()) {
                                 val request = android.app.DownloadManager.Request(Uri.parse(url))
-                                    .setTitle("OAFLIX Analyst update")
+                                    .setTitle("Manifest Ai update")
                                     .setDescription("Downloading version $analystUpdateVersion")
                                     .setMimeType("application/vnd.android.package-archive")
                                     .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                                     .setAllowedOverMetered(true).setAllowedOverRoaming(false)
-                                    .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "OAFLIX-Analyst-update.apk")
+                                    .setDestinationInExternalFilesDir(context, android.os.Environment.DIRECTORY_DOWNLOADS, "MANIFEST-Analyst-update.apk")
                                 val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
                                 analystUpdateDownloadId = manager.enqueue(request)
                                 analystUpdateMessage = "Downloading update. Android will show download progress in notifications."
@@ -1569,10 +1569,10 @@ private fun AnalystLoginScreen(message: String?, busy: Boolean, onSignIn: (Strin
         modifier = Modifier.fillMaxSize().background(Night).padding(horizontal = 26.dp, vertical = 30.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        Text("OAFLIX", color = BlueBright, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+        Text("MANIFEST", color = BlueBright, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
         Text("ANALYST", color = White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
         Spacer(Modifier.height(18.dp))
-        Text("Sign in with your OAFLIX creator or administrator account.", color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
+        Text("Sign in with your MANIFEST creator or administrator account.", color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
         Spacer(Modifier.height(28.dp))
         OutlinedTextField(
             value = email, onValueChange = { email = it }, modifier = Modifier.fillMaxWidth(),
@@ -1597,7 +1597,7 @@ private fun AnalystLoginScreen(message: String?, busy: Boolean, onSignIn: (Strin
             else Text("SIGN IN SECURELY", fontWeight = FontWeight.ExtraBold)
         }
         Spacer(Modifier.height(16.dp))
-        Text("INVITE-ONLY ACCESS · USE YOUR EXISTING OAFLIX STUDIO LOGIN", color = Muted, fontSize = 10.sp, lineHeight = 16.sp)
+        Text("INVITE-ONLY ACCESS · USE YOUR EXISTING MANIFEST STUDIO LOGIN", color = Muted, fontSize = 10.sp, lineHeight = 16.sp)
     }
 }
 
@@ -1634,7 +1634,7 @@ private fun AnalystSettingsScreen(updateVersion: String?, updateMessage: String,
             Text("App status, notifications, offline models and updates.", color = Muted, fontSize = 13.sp)
         }
         item { Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("SIGNED-IN OAFLIX ACCOUNT", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("SIGNED-IN MANIFEST ACCOUNT", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Text(signedInEmail, color = White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Text("Studio role: " + signedInRole.replace("_", " ").uppercase(), color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) { Text("SIGN OUT") }
@@ -1706,7 +1706,7 @@ private fun HomeScreen(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("OAFLIX", color = White, fontSize = 14.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+                    Text("MANIFEST", color = White, fontSize = 14.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
                     Text("ANALYST", color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
                 }
                 StatusPill("ON-DEVICE", "●")
@@ -1984,7 +1984,7 @@ private fun AnalysisScreen(
                 )
                 if (!inspection.isLandscape) {
                     Text(
-                        "For full-length OAFLIX uploads, convert to landscape below. Your original file will not be cropped or changed.",
+                        "For full-length MANIFEST uploads, convert to landscape below. Your original file will not be cropped or changed.",
                         color = Color(0xFFFFC66D), fontSize = 11.sp, lineHeight = 16.sp
                     )
                 }
@@ -2292,7 +2292,7 @@ private fun ResultsScreen(
                             val labels = genreText.split(',', '\n', '\r').map { it.trim().replace(Regex("\\s+"), " ") }
                                 .filter { it.isNotBlank() }.distinctBy { it.lowercase(java.util.Locale.ROOT) }
                             val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OAFLIX genres", labels.joinToString(", ")))
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MANIFEST genres", labels.joinToString(", ")))
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("COPY GENRES FOR STUDIO") }
@@ -2361,7 +2361,7 @@ private fun ResultsScreen(
                                 trailerRanges.forEach { ranges.put(org.json.JSONObject().put("startMs", it.startMs).put("endMs", it.endMs)) }
                                 plan.put("ranges", ranges)
                                 val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OAFLIX Trailer Plan", plan.toString()))
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MANIFEST Trailer Plan", plan.toString()))
                                 trailerMessage = "Copied. Open Studio → Trailer AI → Import Analyst plan."
                             }, enabled = !generatingTrailer, modifier = Modifier.fillMaxWidth()) { Text("COPY TRAILER PLAN FOR STUDIO") }
                         }
@@ -2375,7 +2375,7 @@ private fun ResultsScreen(
                                         Text("Visual difference ${(change.visualDifference * 100).toInt()}%", color = Muted, fontSize = 10.sp)
                                     }
                                 }
-                                Button(onClick = { onExportClip(change.timestampMs, clipEnd, "OAFLIX-scene-${index + 1}", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && clipEnd > change.timestampMs && !isExportingClip && !clipExportBlocked) {
+                                Button(onClick = { onExportClip(change.timestampMs, clipEnd, "MANIFEST-scene-${index + 1}", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && clipEnd > change.timestampMs && !isExportingClip && !clipExportBlocked) {
                                     Text("EXPORT SCENE MP4", fontWeight = FontWeight.Bold)
                                 }
                             }
@@ -2404,7 +2404,7 @@ private fun ResultsScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (guide?.session?.current=="analyst.shorts-scenes" && guide.session.has("scenes-opened") && durationMs != null) {
-                            Button(onClick={onExportClip(0L,minOf(5000L,durationMs),"OAFLIX-practice-short",false)},
+                            Button(onClick={onExportClip(0L,minOf(5000L,durationMs),"MANIFEST-practice-short",false)},
                                 enabled=videoUri!=null && durationMs>0 && !isExportingClip && !clipExportBlocked,
                                 modifier=Modifier.fillMaxWidth().walkthroughSpotlight("analyst.shorts-scenes","Export clip","Save the five-second practice interval as a real MP4. Wait for the save to finish.",BlueBright.toArgb())){Text("EXPORT PRACTICE MP4")}
                         }
@@ -2421,7 +2421,7 @@ private fun ResultsScreen(
                                 Text(if (cropVertical) "Centre-crops landscape or portrait footage to a vertical Short." else "Exports the clip in its original orientation; landscape clips are for regular video posts, not YouTube Shorts.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
                             }
                         }
-                        Button(onClick = { onExportClip(customStart!!, customEnd!!, "OAFLIX-custom-short", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && customRangeValid && !isExportingClip && !clipExportBlocked) {
+                        Button(onClick = { onExportClip(customStart!!, customEnd!!, "MANIFEST-custom-short", cropVertical) }, modifier = Modifier.fillMaxWidth(), enabled = videoUri != null && customRangeValid && !isExportingClip && !clipExportBlocked) {
                             Text("EXPORT CUSTOM MP4", fontWeight = FontWeight.Bold)
                         }
                         shortsCandidates.sortedByDescending { it.highlightScore }.forEachIndexed { index, candidate ->
@@ -2458,7 +2458,7 @@ private fun ResultsScreen(
                                 }
                             } else Button(onClick=onExportSrt,modifier=Modifier.fillMaxWidth().walkthroughSpotlight("analyst.subtitles-export","Export subtitles","Save the actual edited SRT file. Continue unlocks only after writing the file.",BlueBright.toArgb())){Text("EXPORT PRACTICE SRT")}
                         }
-                        ResultCard("EDIT SUBTITLES", "Changes here are applied to both SRT and WebVTT exports. Your original video remains unchanged. To add these captions to OAFLIX, export WebVTT, then upload the .vtt file in Studio when submitting the matching movie or episode.")
+                        ResultCard("EDIT SUBTITLES", "Changes here are applied to both SRT and WebVTT exports. Your original video remains unchanged. To add these captions to MANIFEST, export WebVTT, then upload the .vtt file in Studio when submitting the matching movie or episode.")
                     }
                 }
             }
@@ -2476,7 +2476,7 @@ private fun ResultsScreen(
             }
         }
         item {
-            InfoCard("CREATOR APPROVAL REQUIRED", "Nothing is published automatically. You choose which reviewed results are sent back to OAFLIX Studio.")
+            InfoCard("CREATOR APPROVAL REQUIRED", "Nothing is published automatically. You choose which reviewed results are sent back to MANIFEST Studio.")
         }
         item {
             OutlinedButton(
