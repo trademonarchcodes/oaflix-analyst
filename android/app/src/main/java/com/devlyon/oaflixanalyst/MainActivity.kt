@@ -26,6 +26,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +45,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
@@ -1705,9 +1708,14 @@ private fun HomeScreen(
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("MANIFEST", color = White, fontSize = 14.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
-                    Text("ANALYST", color = BlueBright, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Image(
+                        painter = painterResource(id = R.drawable.manifest_wordmark),
+                        contentDescription = "MANIFEST",
+                        modifier = Modifier.width(142.dp).height(29.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                    Text("AI  /  ANALYST", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                 }
                 StatusPill("ON-DEVICE", "●")
             }
