@@ -1,6 +1,6 @@
 # Manifest Ai
 
-<p align="center"><img src="https://raw.githubusercontent.com/trademonarchcodes/oaflix-analyst/main/android/app/src/main/res/drawable/manifest_wordmark.xml" alt="MANIFEST" width="420"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/trademonarchcodes/oaflix/main/assets/brand/manifest-wordmark.svg" alt="MANIFEST" width="420"></p>
 
 **Manifest Ai** is the on-device video preparation and intelligence companion for Manifest Studio.
 
