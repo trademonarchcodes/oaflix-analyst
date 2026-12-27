@@ -1751,17 +1751,37 @@ private fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Image(
-                        painter = painterResource(id = R.drawable.manifest_wordmark),
-                        contentDescription = "MANIFEST",
-                        modifier = Modifier.width(142.dp).height(29.dp),
-                        contentScale = ContentScale.Fit
-                    )
-                    Text("AI  /  ANALYST", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compactHeader = maxWidth < 350.dp
+                if (compactHeader) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Image(
+                                painter = painterResource(id = R.drawable.manifest_wordmark),
+                                contentDescription = "MANIFEST",
+                                modifier = Modifier.width(142.dp).height(29.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                            Text("AI  /  ANALYST", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            StatusPill("ON-DEVICE", "●")
+                        }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Image(
+                                painter = painterResource(id = R.drawable.manifest_wordmark),
+                                contentDescription = "MANIFEST",
+                                modifier = Modifier.width(142.dp).height(29.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                            Text("AI  /  ANALYST", color = BlueBright, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                        }
+                        StatusPill("ON-DEVICE", "●")
+                    }
                 }
-                StatusPill("ON-DEVICE", "●")
             }
         }
         item {
