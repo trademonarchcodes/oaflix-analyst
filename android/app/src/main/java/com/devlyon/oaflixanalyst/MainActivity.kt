@@ -1568,39 +1568,83 @@ private fun AnalystLoginScreen(message: String?, busy: Boolean, onSignIn: (Strin
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
-    Column(
-        modifier = Modifier.fillMaxSize().background(Night).padding(horizontal = 26.dp, vertical = 30.dp),
-        verticalArrangement = Arrangement.Center
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(listOf(Color(0xFF090D18), Color(0xFF070B14), Color.Black))
+        ),
+        contentAlignment = Alignment.Center
     ) {
-        Text("MANIFEST", color = BlueBright, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
-        Text("ANALYST", color = White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
-        Spacer(Modifier.height(18.dp))
-        Text("Sign in with your MANIFEST creator or administrator account.", color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
-        Spacer(Modifier.height(28.dp))
-        OutlinedTextField(
-            value = email, onValueChange = { email = it }, modifier = Modifier.fillMaxWidth(),
-            label = { Text("Email address") }, singleLine = true, enabled = !busy,
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email)
+        Box(
+            Modifier.fillMaxWidth().height(340.dp).align(Alignment.TopCenter)
+                .background(Brush.radialGradient(listOf(Color(0x33258CFF), Color.Transparent)))
         )
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = password, onValueChange = { password = it }, modifier = Modifier.fillMaxWidth(),
-            label = { Text("Password") }, singleLine = true, enabled = !busy,
-            visualTransformation = if (passwordVisible) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
-            trailingIcon = { TextButton(onClick = { passwordVisible = !passwordVisible }, enabled = !busy) { Text(if (passwordVisible) "HIDE" else "SHOW", color = BlueBright, fontSize = 10.sp) } },
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)
-        )
-        if (!message.isNullOrBlank()) {
-            Spacer(Modifier.height(12.dp))
-            Text(message, color = Color(0xFFFF8A8A), fontSize = 12.sp, lineHeight = 18.sp)
+        Column(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 470.dp)
+                .padding(horizontal = 24.dp, vertical = 30.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.manifest_wordmark),
+                contentDescription = "MANIFEST",
+                modifier = Modifier.width(230.dp).height(48.dp),
+                contentScale = ContentScale.Fit
+            )
+            Text(
+                "AI  /  ANALYST",
+                color = BlueBright,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 3.sp,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            Spacer(Modifier.height(30.dp))
+            Column(
+                Modifier.fillMaxWidth()
+                    .border(BorderStroke(1.dp, Color(0xFF263C57)), RoundedCornerShape(24.dp))
+                    .background(Color(0xF0101724), RoundedCornerShape(24.dp))
+                    .padding(23.dp)
+            ) {
+                Text("SECURE CREATOR ACCESS", color = BlueBright, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                Text("Welcome back.", color = White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 10.dp))
+                Text("Sign in with your MANIFEST Studio creator or administrator account.", color = Muted, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 7.dp, bottom = 22.dp))
+                OutlinedTextField(
+                    value = email, onValueChange = { email = it }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Email address") }, singleLine = true, enabled = !busy,
+                    shape = RoundedCornerShape(13.dp),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BlueBright, unfocusedBorderColor = Line, focusedLabelColor = BlueBright, cursorColor = BlueBright)
+                )
+                Spacer(Modifier.height(13.dp))
+                OutlinedTextField(
+                    value = password, onValueChange = { password = it }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Password") }, singleLine = true, enabled = !busy,
+                    shape = RoundedCornerShape(13.dp),
+                    visualTransformation = if (passwordVisible) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    trailingIcon = { TextButton(onClick = { passwordVisible = !passwordVisible }, enabled = !busy) { Text(if (passwordVisible) "HIDE" else "SHOW", color = BlueBright, fontSize = 10.sp) } },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BlueBright, unfocusedBorderColor = Line, focusedLabelColor = BlueBright, cursorColor = BlueBright)
+                )
+                if (!message.isNullOrBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(message, color = Color(0xFFFF8A8A), fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                Spacer(Modifier.height(20.dp))
+                Button(
+                    onClick = { onSignIn(email, password) },
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    enabled = !busy && email.isNotBlank() && password.isNotBlank(),
+                    shape = RoundedCornerShape(13.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Blue)
+                ) {
+                    if (busy) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = White, strokeWidth = 2.dp)
+                    else Text("SIGN IN SECURELY  →", fontWeight = FontWeight.ExtraBold, letterSpacing = .7.sp)
+                }
+                Spacer(Modifier.height(17.dp))
+                HorizontalDivider(color = Line)
+                Text("INVITE-ONLY ACCESS", color = Muted, fontSize = 9.sp, letterSpacing = 1.6.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 14.dp))
+                Text("Use your existing MANIFEST Studio login. Analyst accounts are not created separately.", color = Muted, fontSize = 10.sp, lineHeight = 16.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 5.dp))
+            }
         }
-        Spacer(Modifier.height(20.dp))
-        Button(onClick = { onSignIn(email, password) }, modifier = Modifier.fillMaxWidth().height(54.dp), enabled = !busy && email.isNotBlank() && password.isNotBlank()) {
-            if (busy) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = White, strokeWidth = 2.dp)
-            else Text("SIGN IN SECURELY", fontWeight = FontWeight.ExtraBold)
-        }
-        Spacer(Modifier.height(16.dp))
-        Text("INVITE-ONLY ACCESS · USE YOUR EXISTING MANIFEST STUDIO LOGIN", color = Muted, fontSize = 10.sp, lineHeight = 16.sp)
     }
 }
 
