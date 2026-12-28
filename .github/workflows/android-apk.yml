@@ -40,6 +40,12 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1
+      - name: Apply canonical Manifest M launcher icon
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 scripts/apply_manifest_icon.py android
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1
 
       - name: Validate signing secrets and prepare keystore
         env:
